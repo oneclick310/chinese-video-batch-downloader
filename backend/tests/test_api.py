@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.schemas import PlatformType
 from app.services import batch_manager as bm_module
+from app.services.extractor import parse_kuaishou_public_html
 from app.services.url_parser import (
+    canonicalize_platform_url,
     detect_platform,
     extract_urls_from_text,
     sanitize_filename,
@@ -181,3 +183,49 @@ def test_batch_download_and_zip_flow(monkeypatch, tmp_path: Path):
         assert zip_res.status_code == 200
         assert zip_res.headers["content-type"] == "application/zip"
         assert len(zip_res.content) > 40
+
+
+def test_canonicalize_platform_urls():
+    assert (
+        canonicalize_platform_url(
+            "https://m.bilibili.com/video/BV1xx411c7mD?p=2&share_source=copy_link",
+            PlatformType.BILIBILI,
+        )
+        == "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+    )
+    assert (
+        canonicalize_platform_url(
+            "https://www.iesdouyin.com/share/video/7321987654321098765/?region=CN",
+            PlatformType.DOUYIN,
+        )
+        == "https://www.douyin.com/video/7321987654321098765"
+    )
+    assert (
+        canonicalize_platform_url(
+            "https://www.xiaohongshu.com/discovery/item/66aabbccdd112233?xsec_token=abc&foo=bar",
+            PlatformType.XIAOHONGSHU,
+        )
+        == "https://www.xiaohongshu.com/explore/66aabbccdd112233?xsec_token=abc"
+    )
+
+
+def test_parse_kuaishou_public_html():
+    sample_html = """
+    <html><head><title>Kuaishou</title></head><body>
+    <script>window.pageData = {"video": {"caption": "快手旅行", "srcNoMark": "https://v2.kwaicdn.com/upic/demo.mp4", "poster": "https://p2.a.kwimgs.com/cover.jpg", "duration": 15200, "userName": "Tester"}};</script>
+    </body></html>
+    """
+    media, err = parse_kuaishou_public_html(sample_html)
+    assert err is None
+    assert media is not None
+    assert media.title == "快手旅行"
+    assert media.video_url == "https://v2.kwaicdn.com/upic/demo.mp4"
+    assert media.thumbnail == "https://p2.a.kwimgs.com/cover.jpg"
+    assert media.duration == pytest.approx(15.2)
+
+    # Captcha/verification gate should report platform_restricted cleanly
+    blocked_html = "<html><body><div>kwai-captcha verifycenter 滑块验证</div></body></html>"
+    media2, err2 = parse_kuaishou_public_html(blocked_html)
+    assert media2 is None
+    assert err2 == "platform_restricted"
+

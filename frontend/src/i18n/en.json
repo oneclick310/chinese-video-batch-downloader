@@ -4,7 +4,7 @@
   "heroHeadline": "Batch download authorized videos on iPhone",
   "heroDescription": "Paste links from Bilibili, Douyin, Xiaohongshu, Kuaishou, or permitted direct video URLs. Messy Chinese share captions are cleaned automatically.",
   "inputLabel": "Paste video links (1 to {max} links)",
-  "inputPlaceholder": "Paste one link per line, or paste full copied share captions from Douyin / Xiaohongshu / Bilibili...\n\nExample:\nhttps://www.bilibili.com/video/BV...\nhttps://v.douyin.com/...\nhttps://example.com/video.mp4",
+  "inputPlaceholder": "Paste 1 link per line or share captions from Douyin / Kuaishou / Xiaohongshu / Bilibili...\nhttps://v.kuaishou.com/...\nhttps://www.bilibili.com/video/BV...",
   "pasteBtn": "Paste Clipboard",
   "cleanBtn": "Extract Links",
   "clearBtn": "Clear",

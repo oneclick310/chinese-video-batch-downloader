@@ -1,11 +1,11 @@
-"""Smart URL extraction, platform detection, filename sanitization, and SSRF protection."""
+"""Smart URL extraction, platform detection, canonicalization, filename sanitization, and SSRF protection."""
 
 from __future__ import annotations
 
 import ipaddress
 import re
 import socket
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from app.models.schemas import PlatformType
 
@@ -24,6 +24,7 @@ PLATFORM_DOMAINS: dict[PlatformType, tuple[str, ...]] = {
         "kuaishouapp.com",
         "chenzhongtech.com",
         "gifshow.com",
+        "kwai.com",
     ),
 }
 
@@ -69,6 +70,58 @@ def detect_platform(url: str) -> PlatformType:
         return PlatformType.DIRECT
 
     return PlatformType.UNKNOWN
+
+
+def canonicalize_platform_url(url: str, platform: PlatformType) -> str:
+    """Normalize mobile/share redirect URLs into canonical URLs that extractors recognize."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or ""
+    query = parse_qs(parsed.query)
+
+    if platform == PlatformType.BILIBILI:
+        # Convert m.bilibili.com/video/BV... -> www.bilibili.com/video/BV...
+        if host == "m.bilibili.com" and "/video/" in path:
+            kept_query = {}
+            if "p" in query:
+                kept_query["p"] = query["p"][0]
+            return urlunparse(
+                ("https", "www.bilibili.com", path, "", urlencode(kept_query), "")
+            )
+        return url
+
+    if platform == PlatformType.DOUYIN:
+        # Handle iesdouyin.com/share/video/<id>, douyin.com/note/<id>, or ?modal_id=<id>
+        modal_ids = query.get("modal_id")
+        if modal_ids and modal_ids[0].isdigit():
+            return f"https://www.douyin.com/video/{modal_ids[0]}"
+        match = re.search(r"/(?:share/video|video|note|slides)/(\d+)", path)
+        if match:
+            return f"https://www.douyin.com/video/{match.group(1)}"
+        return url
+
+    if platform == PlatformType.XIAOHONGSHU:
+        # Normalize /discovery/item/<id> or /explore/<id> on www.xiaohongshu.com, preserving xsec_token
+        match = re.search(r"/(?:discovery/item|explore)/([0-9a-fA-F]+)", path)
+        if match:
+            note_id = match.group(1)
+            kept = {}
+            for key in ("xsec_token", "xsec_source"):
+                if key in query and query[key]:
+                    kept[key] = query[key][0]
+            return urlunparse(
+                (
+                    "https",
+                    "www.xiaohongshu.com",
+                    f"/explore/{note_id}",
+                    "",
+                    urlencode(kept),
+                    "",
+                )
+            )
+        return url
+
+    return url
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:

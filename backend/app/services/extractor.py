@@ -1,18 +1,27 @@
-"""Video metadata analyzer and downloader supporting yt-dlp platforms and direct URLs."""
+"""Video metadata analyzer and downloader supporting yt-dlp platforms, Kuaishou public pages, and direct URLs."""
 
 from __future__ import annotations
 
 import asyncio
+import html
+import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 import yt_dlp
 
 from app.config import settings
 from app.models.schemas import AnalyzedVideo, PlatformType, QualityOption
-from app.services.url_parser import detect_platform, sanitize_filename, validate_public_url
+from app.services.url_parser import (
+    canonicalize_platform_url,
+    detect_platform,
+    sanitize_filename,
+    validate_public_url,
+)
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -24,12 +33,38 @@ DEFAULT_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+DESKTOP_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
 PLATFORM_REFERERS: dict[PlatformType, str] = {
     PlatformType.BILIBILI: "https://www.bilibili.com/",
     PlatformType.DOUYIN: "https://www.douyin.com/",
     PlatformType.XIAOHONGSHU: "https://www.xiaohongshu.com/",
     PlatformType.KUAISHOU: "https://www.kuaishou.com/",
 }
+
+SHORT_LINK_HOSTS = {
+    "b23.tv",
+    "bili2233.cn",
+    "v.douyin.com",
+    "xhslink.com",
+    "v.kuaishou.com",
+    "v.kuaishouapp.com",
+}
+
+
+@dataclass
+class PublicExtractedMedia:
+    title: str
+    video_url: str
+    thumbnail: Optional[str] = None
+    duration: Optional[float] = None
+    uploader: Optional[str] = None
 
 
 def classify_error(err_msg: str) -> tuple[str, str]:
@@ -40,7 +75,10 @@ def classify_error(err_msg: str) -> tuple[str, str]:
             "auth_required",
             "Platform requires authorization or login for this video. Only public/authorized links are supported.",
         )
-    if any(k in lower for k in ("captcha", "verify", "anti-bot", "risk control", "412")):
+    if any(
+        k in lower
+        for k in ("captcha", "verify", "anti-bot", "risk control", "412", "滑块", "验证")
+    ):
         return (
             "platform_restricted",
             "Platform temporarily restricted automated access for this link.",
@@ -60,6 +98,266 @@ def classify_error(err_msg: str) -> tuple[str, str]:
             "This link is not from a supported platform or direct video file.",
         )
     return ("download_failed", err_msg[:220] if err_msg else "Unable to process this video link.")
+
+
+async def resolve_redirect_url(url: str, max_hops: int = 8) -> str:
+    """Safely resolve HTTP redirects (e.g., v.kuaishou.com, v.douyin.com, xhslink.com, b23.tv) with SSRF checks."""
+    current = url
+    async with httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=settings.request_timeout_seconds,
+        headers=DEFAULT_HEADERS,
+    ) as client:
+        for _ in range(max_hops):
+            is_valid, _ = validate_public_url(current)
+            if not is_valid:
+                break
+            try:
+                resp = await client.get(current)
+            except Exception:
+                break
+
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                next_url = urljoin(current, location.strip())
+                ok_next, _ = validate_public_url(next_url)
+                if not ok_next:
+                    break
+                current = next_url
+                continue
+            break
+
+    return current
+
+
+async def resolve_and_canonicalize(url: str, platform: PlatformType) -> tuple[str, PlatformType]:
+    """Resolve short links and canonicalize mobile/share URLs for reliable extraction."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    resolved = url
+
+    if (
+        host in SHORT_LINK_HOSTS
+        or platform in (PlatformType.KUAISHOU, PlatformType.DOUYIN, PlatformType.XIAOHONGSHU)
+        and ("/f/" in parsed.path or "share" in parsed.path or host.startswith("v."))
+    ):
+        resolved = await resolve_redirect_url(url)
+
+    detected = detect_platform(resolved)
+    final_platform = detected if detected != PlatformType.UNKNOWN else platform
+    canonical = canonicalize_platform_url(resolved, final_platform)
+    return canonical, final_platform
+
+
+def _decode_json_url(raw: str) -> str:
+    cleaned = raw.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/")
+    cleaned = cleaned.replace("\\u0026", "&").replace("&amp;", "&")
+    return html.unescape(cleaned).strip()
+
+
+def parse_kuaishou_public_html(page_html: str) -> tuple[Optional[PublicExtractedMedia], Optional[str]]:
+    """Extract public video metadata and stream URL from a Kuaishou public share page.
+
+    Strictly reads public page data; returns an error code if Kuaishou gates access with login or verification.
+    """
+    if not page_html:
+        return None, "download_failed"
+
+    lower = page_html.lower()
+    # Detect platform verification / anti-bot gates honestly (never attempt to bypass)
+    if any(
+        marker in lower
+        for marker in ("captcha", "kwai-captcha", "verifycenter", "security verify", "滑块验证")
+    ) and "mainmvurls" not in lower and "srcnomark" not in lower and "og:video" not in lower:
+        return None, "platform_restricted"
+
+    title = ""
+    thumbnail: Optional[str] = None
+    duration: Optional[float] = None
+    uploader: Optional[str] = None
+    video_url: Optional[str] = None
+
+    # 1. Try parsing embedded JSON objects (window.pageData / INIT_STATE / APOLLO_STATE)
+    json_patterns = [
+        r"window\.pageData\s*=\s*(\{.*?\})\s*;?\s*</script>",
+        r"window\.INIT_STATE\s*=\s*(\{.*?\})\s*;?\s*</script>",
+        r"window\.__APOLLO_STATE__\s*=\s*(\{.*?\})\s*;?\s*(?:window\.|</script>)",
+    ]
+    for pattern in json_patterns:
+        match = re.search(pattern, page_html, re.DOTALL)
+        if not match:
+            continue
+        raw_json = match.group(1)
+        try:
+            data = json.loads(raw_json)
+            found = _walk_kuaishou_json(data)
+            if found:
+                return found, None
+        except Exception:
+            pass
+
+    # 2. Try extracting key fields via targeted regexes on embedded public JSON
+    url_patterns = [
+        r'"srcNoMark"\s*:\s*"(https?:[^"]+)"',
+        r'"mainMvUrls"\s*:\s*\[\s*\{\s*"[^"]*"\s*:\s*"[^"]*"\s*,\s*"url"\s*:\s*"(https?:[^"]+)"',
+        r'"mainMvUrls"\s*:\s*\[\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"',
+        r'"photoUrl"\s*:\s*"(https?:[^"]+\.mp4[^"]*)"',
+        r'"playUrl"\s*:\s*"(https?:[^"]+)"',
+        r'<meta[^>]+property=["\']og:video(?::url)?["\'][^>]+content=["\'](https?://[^"\']+)["\']',
+        r'<video[^>]+src=["\'](https?://[^"\']+)["\']',
+        r'(https?:\\?/\\?/[a-zA-Z0-9._-]*(?:kwaicdn|kwimgs|yximgs)\.com\\?/[^"\'\s<>\\]+\.mp4[^"\'\s<>]*)',
+    ]
+    for pat in url_patterns:
+        m = re.search(pat, page_html, re.IGNORECASE)
+        if m:
+            candidate = _decode_json_url(m.group(1))
+            if candidate.startswith(("http://", "https://")):
+                video_url = candidate
+                break
+
+    if not video_url:
+        if any(marker in lower for marker in ("login", "登录", "请先登录")):
+            return None, "auth_required"
+        return None, "platform_restricted"
+
+    # Extract title / caption
+    for pat in (
+        r'"caption"\s*:\s*"([^"]{1,240})"',
+        r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+        r"<title>([^<]+)</title>",
+    ):
+        m = re.search(pat, page_html, re.IGNORECASE)
+        if m:
+            title = html.unescape(m.group(1)).strip()
+            break
+
+    # Extract thumbnail
+    for pat in (
+        r'"poster"\s*:\s*"(https?:[^"]+)"',
+        r'"coverUrls"\s*:\s*\[\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"',
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\'](https?://[^"\']+)["\']',
+    ):
+        m = re.search(pat, page_html, re.IGNORECASE)
+        if m:
+            thumbnail = _decode_json_url(m.group(1))
+            break
+
+    # Extract author
+    m_user = re.search(r'"userName"\s*:\s*"([^"]{1,100})"', page_html)
+    if m_user:
+        uploader = html.unescape(m_user.group(1)).strip()
+
+    # Extract duration (often milliseconds in Kuaishou JSON)
+    m_dur = re.search(r'"duration"\s*:\s*(\d+)', page_html)
+    if m_dur:
+        raw_dur = int(m_dur.group(1))
+        duration = raw_dur / 1000.0 if raw_dur > 1000 else float(raw_dur)
+
+    return (
+        PublicExtractedMedia(
+            title=title or "Kuaishou Video",
+            video_url=video_url,
+            thumbnail=thumbnail,
+            duration=duration,
+            uploader=uploader,
+        ),
+        None,
+    )
+
+
+def _walk_kuaishou_json(node: object) -> Optional[PublicExtractedMedia]:
+    """Recursively search parsed Kuaishou public page JSON for video stream metadata."""
+    if isinstance(node, dict):
+        # Check for direct photo/video dictionary shapes
+        video_url: Optional[str] = None
+        if isinstance(node.get("srcNoMark"), str) and node["srcNoMark"].startswith("http"):
+            video_url = node["srcNoMark"]
+        elif isinstance(node.get("photoUrl"), str) and node["photoUrl"].startswith("http"):
+            video_url = node["photoUrl"]
+        elif isinstance(node.get("mainMvUrls"), list) and node["mainMvUrls"]:
+            first = node["mainMvUrls"][0]
+            if isinstance(first, dict) and isinstance(first.get("url"), str):
+                video_url = first["url"]
+        elif isinstance(node.get("playUrl"), str) and node["playUrl"].startswith("http"):
+            video_url = node["playUrl"]
+
+        if video_url:
+            title = str(node.get("caption") or node.get("title") or "Kuaishou Video").strip()
+            thumb = None
+            if isinstance(node.get("poster"), str):
+                thumb = node["poster"]
+            elif isinstance(node.get("coverUrl"), str):
+                thumb = node["coverUrl"]
+            elif isinstance(node.get("coverUrls"), list) and node["coverUrls"]:
+                c0 = node["coverUrls"][0]
+                if isinstance(c0, dict) and isinstance(c0.get("url"), str):
+                    thumb = c0["url"]
+
+            dur_val = node.get("duration")
+            duration = None
+            if isinstance(dur_val, (int, float)) and dur_val > 0:
+                duration = float(dur_val) / 1000.0 if dur_val > 1000 else float(dur_val)
+
+            uploader = node.get("userName") if isinstance(node.get("userName"), str) else None
+            return PublicExtractedMedia(
+                title=title,
+                video_url=_decode_json_url(video_url),
+                thumbnail=_decode_json_url(thumb) if thumb else None,
+                duration=duration,
+                uploader=uploader,
+            )
+
+        for value in node.values():
+            found = _walk_kuaishou_json(value)
+            if found:
+                return found
+
+    elif isinstance(node, list):
+        for item in node:
+            found = _walk_kuaishou_json(item)
+            if found:
+                return found
+
+    return None
+
+
+async def _fetch_kuaishou_public_media(
+    url: str,
+) -> tuple[Optional[PublicExtractedMedia], Optional[str]]:
+    """Fetch a public Kuaishou share/video URL and parse its embedded public video URL."""
+    headers_list = [
+        {**DEFAULT_HEADERS, "Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
+        {**DESKTOP_HEADERS, "Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
+    ]
+    last_err: Optional[str] = "platform_restricted"
+
+    for headers in headers_list:
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=settings.request_timeout_seconds,
+                headers=headers,
+            ) as client:
+                resp = await client.get(url)
+                if resp.status_code == 404:
+                    return None, "not_found"
+                if resp.status_code in (401, 403):
+                    last_err = "auth_required"
+                    continue
+                media, err = parse_kuaishou_public_html(resp.text)
+                if media:
+                    ok_stream, _ = validate_public_url(media.video_url)
+                    if ok_stream:
+                        return media, None
+                    return None, "private_host_blocked"
+                if err:
+                    last_err = err
+        except Exception:
+            last_err = "download_failed"
+
+    return None, last_err
 
 
 def _extract_quality_options(info: dict) -> list[QualityOption]:
@@ -249,26 +547,57 @@ def _ytdlp_analyze_sync(url: str, platform: PlatformType) -> AnalyzedVideo:
 
 
 async def analyze_url(url: str) -> AnalyzedVideo:
-    """Analyze a single URL safely, returning metadata and available quality options."""
+    """Analyze a single URL safely, resolving short links and returning metadata + formats."""
     is_valid, err_code = validate_public_url(url)
-    platform = detect_platform(url)
+    initial_platform = detect_platform(url)
 
     if not is_valid:
         return AnalyzedVideo(
             url=url,
-            platform=platform,
+            platform=initial_platform,
             title=url,
             supported=False,
             error="Blocked invalid or private network URL.",
             error_code=err_code or "invalid_url",
         )
 
+    resolved_url, platform = await resolve_and_canonicalize(url, initial_platform)
+
     if platform == PlatformType.DIRECT:
-        return await _analyze_direct_url(url)
+        return await _analyze_direct_url(resolved_url)
+
+    if platform == PlatformType.KUAISHOU:
+        media, k_err = await _fetch_kuaishou_public_media(resolved_url)
+        if media:
+            return AnalyzedVideo(
+                url=url,
+                platform=PlatformType.KUAISHOU,
+                title=media.title,
+                thumbnail=media.thumbnail,
+                duration=media.duration,
+                uploader=media.uploader,
+                formats=[
+                    QualityOption(
+                        format_id="best",
+                        label="Original MP4",
+                        ext="mp4",
+                        is_audio_only=False,
+                    )
+                ],
+                supported=True,
+            )
+        code, msg = classify_error(k_err or "platform_restricted")
+        return AnalyzedVideo(
+            url=url,
+            platform=PlatformType.KUAISHOU,
+            title="Kuaishou Video",
+            supported=False,
+            error=msg,
+            error_code=k_err or code,
+        )
 
     if platform == PlatformType.UNKNOWN:
-        # Check if URL directly serves a video/* content-type before rejecting
-        direct_probe = await _analyze_direct_url(url)
+        direct_probe = await _analyze_direct_url(resolved_url)
         if direct_probe.supported:
             return direct_probe
         return AnalyzedVideo(
@@ -283,7 +612,10 @@ async def analyze_url(url: str) -> AnalyzedVideo:
             error_code="unsupported",
         )
 
-    return await asyncio.to_thread(_ytdlp_analyze_sync, url, platform)
+    analyzed = await asyncio.to_thread(_ytdlp_analyze_sync, resolved_url, platform)
+    # Keep original URL key so frontend review selection matches cleanly
+    analyzed.url = url
+    return analyzed
 
 
 async def _download_direct_video(
@@ -292,6 +624,7 @@ async def _download_direct_video(
     title_hint: Optional[str],
     progress_cb: ProgressCallback,
     cancel_check: Callable[[], bool],
+    extra_headers: Optional[dict[str, str]] = None,
 ) -> tuple[Path, str]:
     """Stream a direct video file to disk while respecting size limits and cancellation."""
     parsed = urlparse(url)
@@ -302,11 +635,12 @@ async def _download_direct_video(
 
     safe_name = sanitize_filename(title_hint or Path(raw_name).stem or "video", ext=ext)
     output_path = dest_dir / safe_name
+    headers = {**DEFAULT_HEADERS, **(extra_headers or {})}
 
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=httpx.Timeout(connect=20.0, read=60.0, write=30.0, pool=20.0),
-        headers=DEFAULT_HEADERS,
+        headers=headers,
     ) as client:
         async with client.stream("GET", url) as resp:
             if resp.status_code >= 400:
@@ -463,12 +797,31 @@ async def download_video(
         raise RuntimeError(err_code or "Invalid URL")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    resolved_url, final_platform = await resolve_and_canonicalize(url, platform)
+
+    # Dedicated public Kuaishou handler (since yt-dlp has no built-in Kuaishou extractor)
+    if final_platform == PlatformType.KUAISHOU:
+        media, k_err = await _fetch_kuaishou_public_media(resolved_url)
+        if not media:
+            if k_err == "auth_required":
+                raise RuntimeError("login required for this Kuaishou video")
+            if k_err == "not_found":
+                raise RuntimeError("404 not found")
+            raise RuntimeError("platform risk control / anti-bot verify")
+        return await _download_direct_video(
+            url=media.video_url,
+            dest_dir=dest_dir,
+            title_hint=media.title or title_hint,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            extra_headers={"Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
+        )
 
     # HLS (.m3u8) needs yt-dlp/ffmpeg; plain direct MP4/MOV/WEBM streams via httpx directly
-    parsed_path = urlparse(url).path.lower()
-    if platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
+    parsed_path = urlparse(resolved_url).path.lower()
+    if final_platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
         return await _download_direct_video(
-            url=url,
+            url=resolved_url,
             dest_dir=dest_dir,
             title_hint=title_hint,
             progress_cb=progress_cb,
@@ -477,8 +830,8 @@ async def download_video(
 
     return await asyncio.to_thread(
         _ytdlp_download_sync,
-        url,
-        platform,
+        resolved_url,
+        final_platform,
         dest_dir,
         item_id,
         format_id,
