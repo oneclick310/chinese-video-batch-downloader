@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+
+# Environment & temp files
+.env
+/tmp/cvbd_downloads/
+*.zip
+*.mp4

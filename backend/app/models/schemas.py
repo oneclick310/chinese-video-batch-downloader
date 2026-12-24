@@ -1,0 +1,122 @@
+"""Pydantic schemas for URL analysis, batch jobs, and download responses."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class PlatformType(str, Enum):
+    BILIBILI = "bilibili"
+    DOUYIN = "douyin"
+    XIAOHONGSHU = "xiaohongshu"
+    KUAISHOU = "kuaishou"
+    DIRECT = "direct"
+    UNKNOWN = "unknown"
+
+
+class ItemStatus(str, Enum):
+    QUEUED = "queued"
+    DOWNLOADING = "downloading"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class BatchStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class QualityOption(BaseModel):
+    format_id: str
+    label: str
+    height: Optional[int] = None
+    ext: str = "mp4"
+    filesize_approx: Optional[int] = None
+    is_audio_only: bool = False
+
+
+class AnalyzedVideo(BaseModel):
+    url: str
+    platform: PlatformType
+    title: str
+    thumbnail: Optional[str] = None
+    duration: Optional[float] = None
+    uploader: Optional[str] = None
+    formats: list[QualityOption] = Field(default_factory=list)
+    supported: bool = True
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+
+
+class AnalyzeRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=20000)
+
+
+class AnalyzeResponse(BaseModel):
+    items: list[AnalyzedVideo]
+    extracted_count: int
+    truncated: bool = False
+    max_batch_size: int
+
+
+class BatchItemInput(BaseModel):
+    url: str = Field(..., min_length=5, max_length=2048)
+    format_id: str = Field(default="best", max_length=128)
+    title: Optional[str] = Field(default=None, max_length=300)
+    thumbnail: Optional[str] = Field(default=None, max_length=2048)
+    platform: Optional[PlatformType] = None
+
+
+class CreateBatchRequest(BaseModel):
+    items: list[BatchItemInput] = Field(..., min_length=1)
+    authorized_confirmed: bool = True
+
+
+class BatchItemState(BaseModel):
+    id: str
+    url: str
+    platform: PlatformType
+    title: str
+    thumbnail: Optional[str] = None
+    format_id: str = "best"
+    status: ItemStatus = ItemStatus.QUEUED
+    progress: float = 0.0
+    filename: Optional[str] = None
+    filesize: Optional[int] = None
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+    download_url: Optional[str] = None
+
+
+class BatchJobState(BaseModel):
+    batch_id: str
+    status: BatchStatus
+    created_at: datetime
+    expires_at: datetime
+    total_items: int
+    completed_items: int
+    failed_items: int
+    overall_progress: float
+    zip_ready: bool = False
+    zip_url: Optional[str] = None
+    items: list[BatchItemState]
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app_name: str
+    version: str
+    ffmpeg_available: bool
+    max_batch_size: int
+    max_file_size_mb: int
+    file_ttl_minutes: int
