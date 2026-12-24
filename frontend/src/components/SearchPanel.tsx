@@ -1,47 +1,67 @@
-import { AlertCircle, ExternalLink, Film, Loader2, Search } from 'lucide-react';
-import { interpolate, type Translations } from '../i18n';
+import { AlertCircle, ExternalLink, Film, Loader2, Star } from 'lucide-react';
+import type { Translations } from '../i18n';
 import { buildThumbnailProxyUrl } from '../services/api';
-import type { SearchOrder, SearchResponse, SearchResultItem } from '../types/video';
+import type { SearchResponse, SearchResultItem } from '../types/video';
+
+export interface GenreFilterOption {
+  id: string;
+  keyword: string;
+  labelKey:
+    | 'genreAll'
+    | 'genreDrama'
+    | 'genreUrban'
+    | 'genreAncient'
+    | 'genreAi'
+    | 'genreComedy'
+    | 'genreDoc';
+}
+
+export const GENRE_FILTERS: GenreFilterOption[] = [
+  { id: 'all', keyword: '短剧 合集', labelKey: 'genreAll' },
+  { id: 'drama', keyword: '短剧 全集', labelKey: 'genreDrama' },
+  { id: 'urban', keyword: '都市 短剧', labelKey: 'genreUrban' },
+  { id: 'ancient', keyword: '古风 短剧', labelKey: 'genreAncient' },
+  { id: 'ai', keyword: 'AI短剧 合集', labelKey: 'genreAi' },
+  { id: 'comedy', keyword: '搞笑 短剧', labelKey: 'genreComedy' },
+  { id: 'doc', keyword: '纪录片 全集', labelKey: 'genreDoc' },
+];
 
 interface SearchPanelProps {
   t: Translations;
-  query: string;
-  order: SearchOrder;
+  pageTitle: string;
+  activeGenre: string;
   durationFilter: number;
   searching: boolean;
   loadingDetailId: string | null;
   searchResult: SearchResponse | null;
   errorMessage: string | null;
-  onChangeQuery: (value: string) => void;
-  onChangeOrder: (order: SearchOrder) => void;
+  onSelectGenre: (genre: GenreFilterOption) => void;
   onChangeDuration: (duration: number) => void;
-  onSearch: () => void;
   onSelectCard: (item: SearchResultItem) => void;
+}
+
+function formatViews(count?: number | null): string {
+  if (!count || count <= 0) return 'Public';
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
 }
 
 export function SearchPanel({
   t,
-  query,
-  order,
+  pageTitle,
+  activeGenre,
   durationFilter,
   searching,
   loadingDetailId,
   searchResult,
   errorMessage,
-  onChangeQuery,
-  onChangeOrder,
+  onSelectGenre,
   onChangeDuration,
-  onSearch,
   onSelectCard,
 }: SearchPanelProps) {
   const results = searchResult?.results ?? [];
   const busy = searching || loadingDetailId !== null;
-
-  const orderOptions: Array<{ value: SearchOrder; label: string }> = [
-    { value: 'totalrank', label: t.filterOrderRank },
-    { value: 'click', label: t.filterOrderClick },
-    { value: 'pubdate', label: t.filterOrderNew },
-  ];
 
   const durationOptions: Array<{ value: number; label: string }> = [
     { value: 0, label: t.filterDurAll },
@@ -52,57 +72,27 @@ export function SearchPanel({
   ];
 
   return (
-    <section className="surface-card" aria-label={t.browseTitle}>
-      <div className="field-header">
-        <label htmlFor="chinese-search-input" className="field-label" style={{ fontSize: '1.05rem' }}>
-          {t.browseTitle}
-        </label>
+    <section aria-label={pageTitle} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="stage-header">
+        <h1 className="stage-title">{pageTitle}</h1>
       </div>
 
-      <form
-        className="search-bar-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSearch();
-        }}
-      >
-        <input
-          id="chinese-search-input"
-          type="search"
-          className="search-input"
-          value={query}
-          onChange={(e) => onChangeQuery(e.target.value)}
-          placeholder={t.searchPlaceholder}
-          disabled={busy}
-        />
-        <button
-          id="btn-run-search"
-          type="submit"
-          className="btn-primary"
-          disabled={busy || query.trim().length === 0}
-          style={{ minHeight: 46, padding: '0 16px' }}
-        >
-          {searching ? <Loader2 size={17} className="spin" /> : <Search size={17} />}
-          <span>{searching ? t.searchingBtn : t.searchBtn}</span>
-        </button>
-      </form>
-
-      {/* Clean Browse filter pills inspired by photo-3 */}
-      <div className="filter-pills-row" aria-label="Sort filters">
-        {orderOptions.map((opt) => (
+      {/* Genre & Duration Filter Pill Rows (photo-1) */}
+      <div className="filter-pills-row" aria-label="Genre filters">
+        {GENRE_FILTERS.map((genre) => (
           <button
-            key={opt.value}
+            key={genre.id}
             type="button"
-            className={`filter-pill ${order === opt.value ? 'active' : ''}`}
-            onClick={() => onChangeOrder(opt.value)}
+            className={`filter-pill ${activeGenre === genre.id ? 'active' : ''}`}
+            onClick={() => onSelectGenre(genre)}
             disabled={busy}
           >
-            {opt.label}
+            {t[genre.labelKey]}
           </button>
         ))}
       </div>
 
-      <div className="filter-pills-row" aria-label="Duration filters" style={{ marginTop: 8 }}>
+      <div className="filter-pills-row" aria-label="Duration filters">
         {durationOptions.map((opt) => (
           <button
             key={opt.value}
@@ -117,103 +107,107 @@ export function SearchPanel({
       </div>
 
       {errorMessage && (
-        <div className="alert-box error" role="alert">
+        <div className="alert-box error" role="alert" style={{ marginTop: 0 }}>
           <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
           <span>{errorMessage}</span>
         </div>
       )}
 
       {loadingDetailId && (
-        <div className="alert-box info" role="status">
+        <div className="alert-box info" role="status" style={{ marginTop: 0 }}>
           <Loader2 size={16} className="spin" style={{ flexShrink: 0, marginTop: 2 }} />
           <span>{t.loadingDetail}</span>
         </div>
       )}
 
-      {searchResult && (
-        <div style={{ marginTop: 14 }}>
-          {results.length > 0 ? (
-            <>
-              <div className="section-header" style={{ marginBottom: 4 }}>
-                <h2 className="section-title" style={{ fontSize: '0.94rem' }}>
-                  {interpolate(t.searchResultsTitle, { count: results.length })}
-                </h2>
-              </div>
+      {/* Loading skeleton grid */}
+      {searching && results.length === 0 && (
+        <div className="poster-grid" aria-busy="true">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div key={idx} className="poster-skeleton" />
+          ))}
+        </div>
+      )}
 
-              <div className="poster-grid">
-                {results.map((item) => {
-                  const thumbSrc = buildThumbnailProxyUrl(item.thumbnail);
-                  const isLoadingThis = loadingDetailId === item.id;
+      {/* Photo-1 style Poster Grid (image + badge + title & views/tag cleanly below) */}
+      {results.length > 0 && (
+        <div className="poster-grid">
+          {results.map((item) => {
+            const thumbSrc = buildThumbnailProxyUrl(item.thumbnail);
+            const isLoadingThis = loadingDetailId === item.id;
+            const primaryTag = item.tags?.[0] || item.uploader || 'Bilibili';
 
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="poster-card"
-                      onClick={() => onSelectCard(item)}
-                      disabled={busy}
-                      aria-label={item.title}
-                    >
-                      {thumbSrc ? (
-                        <img
-                          src={thumbSrc}
-                          alt={item.title}
-                          className="poster-card-img"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div className="poster-card-placeholder">
-                          <Film size={28} />
-                        </div>
-                      )}
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="media-poster-card"
+                onClick={() => onSelectCard(item)}
+                disabled={busy}
+                aria-label={item.title}
+              >
+                <div className="media-poster-thumb-box">
+                  {thumbSrc ? (
+                    <img
+                      src={thumbSrc}
+                      alt={item.title}
+                      className="media-poster-img"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="media-poster-placeholder">
+                      <Film size={28} />
+                    </div>
+                  )}
+                  <span className="media-poster-badge">
+                    {isLoadingThis ? (
+                      <Loader2 size={11} className="spin" />
+                    ) : (
+                      item.duration_text || 'MP4'
+                    )}
+                  </span>
+                </div>
 
-                      <div className="poster-card-overlay">
-                        <h3 className="poster-card-title">{item.title}</h3>
-                        <div className="poster-card-footer">
-                          <span className="poster-card-author">
-                            {item.uploader || t.platforms[item.platform]}
-                          </span>
-                          <span className="poster-card-badge">
-                            {isLoadingThis ? (
-                              <Loader2 size={11} className="spin" />
-                            ) : (
-                              item.duration_text || 'MP4'
-                            )}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <div className="alert-box info">
-              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>{searchResult.note || t.searchNoResults}</span>
-            </div>
-          )}
+                <h3 className="media-poster-title">{item.title}</h3>
+                <div className="media-poster-meta">
+                  <Star size={12} className="media-star" fill="currentColor" />
+                  <span>{formatViews(item.play_count)}</span>
+                  <span>·</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {primaryTag}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-          {searchResult.shortcuts.length > 0 && (
-            <div className="shortcut-box">
-              <p className="shortcut-title">{t.searchShortcutsTitle}</p>
-              <p className="shortcut-hint">{t.searchShortcutsHint}</p>
-              <div className="shortcut-row">
-                {searchResult.shortcuts.map((sc) => (
-                  <a
-                    key={sc.platform}
-                    href={sc.search_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shortcut-link"
-                  >
-                    <span>{sc.label}</span>
-                    <ExternalLink size={13} />
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
+      {!searching && searchResult && results.length === 0 && (
+        <div className="alert-box info">
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>{searchResult.note || t.searchNoResults}</span>
+        </div>
+      )}
+
+      {searchResult && searchResult.shortcuts.length > 0 && (
+        <div className="shortcut-box">
+          <p className="shortcut-title">{t.searchShortcutsTitle}</p>
+          <p className="shortcut-hint">{t.searchShortcutsHint}</p>
+          <div className="shortcut-row">
+            {searchResult.shortcuts.map((sc) => (
+              <a
+                key={sc.platform}
+                href={sc.search_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shortcut-link"
+              >
+                <span>{sc.label}</span>
+                <ExternalLink size={13} />
+              </a>
+            ))}
+          </div>
         </div>
       )}
     </section>
