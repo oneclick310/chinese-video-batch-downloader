@@ -25,7 +25,7 @@ from app.models.schemas import (
 from app.services.extractor import DESKTOP_HEADERS
 
 HTML_TAG_RE = re.compile(r"<[^>]+>")
-BVID_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
+BVID_RE = re.compile(r"(BV[0-9A-Za-z]{8,14})")
 
 
 def _strip_html(raw: Optional[str]) -> str:
@@ -46,7 +46,7 @@ def _normalize_thumb(raw: Optional[str]) -> Optional[str]:
 
 
 def _parse_duration_str(raw: object) -> tuple[Optional[float], Optional[str]]:
-    """Parse Bilibili duration strings like '14:24' or '1:05:12' into seconds and display text."""
+    """Parse Bilibili duration strings like '14:24' or '73:0' into seconds and zero-padded text."""
     if isinstance(raw, (int, float)) and raw > 0:
         total = int(raw)
         mins, secs = divmod(total, 60)
@@ -63,7 +63,10 @@ def _parse_duration_str(raw: object) -> tuple[Optional[float], Optional[str]]:
     seconds = 0
     for part in parts:
         seconds = seconds * 60 + int(part)
-    return float(seconds), text
+    mins, secs = divmod(seconds, 60)
+    hrs, mins = divmod(mins, 60)
+    formatted = f"{hrs}:{mins:02d}:{secs:02d}" if hrs else f"{mins}:{secs:02d}"
+    return float(seconds), formatted
 
 
 def build_external_shortcuts(query: str) -> list[ExternalSearchShortcut]:
@@ -299,23 +302,81 @@ async def get_bilibili_series_detail(
     headers = {
         **DESKTOP_HEADERS,
         "Referer": f"https://www.bilibili.com/video/{bvid}",
+        "Origin": "https://www.bilibili.com",
     }
+
+    data: Optional[dict] = None
+    pagelist_fallback: list[dict] = []
 
     async with httpx.AsyncClient(
         headers=headers,
         timeout=settings.request_timeout_seconds,
         follow_redirects=True,
     ) as client:
-        resp = await client.get(
-            "https://api.bilibili.com/x/web-interface/view",
-            params={"bvid": bvid},
+        # Acquire standard public guest cookies (buvid3/b_nut) first to avoid cloud IP 412/-352
+        try:
+            await client.get("https://www.bilibili.com/")
+        except Exception:
+            pass
+
+        try:
+            resp = await client.get(
+                "https://api.bilibili.com/x/web-interface/view",
+                params={"bvid": bvid},
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
+                    data = payload["data"]
+        except Exception:
+            data = None
+
+        # Fallback to lightweight pagelist API if /view is rate-limited on cloud IP
+        if data is None:
+            try:
+                rp = await client.get(
+                    "https://api.bilibili.com/x/player/pagelist",
+                    params={"bvid": bvid},
+                )
+                if rp.status_code == 200:
+                    p_payload = rp.json()
+                    if p_payload.get("code") == 0 and isinstance(p_payload.get("data"), list):
+                        pagelist_fallback = p_payload["data"]
+            except Exception:
+                pagelist_fallback = []
+
+    if data is None and not pagelist_fallback:
+        return None
+
+    if data is None:
+        pages = pagelist_fallback
+        episodes = [
+            EpisodeItem(
+                number=idx,
+                season_index=0,
+                title=str(p.get("part") or f"Episode {idx}").strip(),
+                url=f"https://www.bilibili.com/video/{bvid}"
+                if len(pages) == 1
+                else f"https://www.bilibili.com/video/{bvid}?p={idx}",
+                duration=float(p.get("duration"))
+                if isinstance(p.get("duration"), (int, float))
+                else None,
+            )
+            for idx, p in enumerate(pages, start=1)
+        ]
+        total_dur = sum(ep.duration or 0.0 for ep in episodes)
+        return SeriesDetailResponse(
+            id=bvid,
+            url=f"https://www.bilibili.com/video/{bvid}",
+            platform=PlatformType.BILIBILI,
+            title=episodes[0].title if episodes else bvid,
+            tags=list(fallback_tags or [])[:8],
+            total_duration=total_dur or None,
+            episode_count=len(episodes),
+            seasons=[SeasonInfo(index=0, label="S1", title=bvid, episode_count=len(episodes))],
+            episodes=episodes,
+            formats=_estimate_quality_options(total_dur),
         )
-        if resp.status_code != 200:
-            return None
-        payload = resp.json()
-        if payload.get("code") != 0 or not isinstance(payload.get("data"), dict):
-            return None
-        data = payload["data"]
 
     title = str(data.get("title") or bvid).strip()
     desc = str(data.get("desc") or "").strip() or None
