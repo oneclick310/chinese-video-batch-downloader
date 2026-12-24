@@ -3,7 +3,9 @@ import type {
   BatchItemInput,
   BatchJobState,
   HealthInfo,
+  SearchOrder,
   SearchResponse,
+  SeriesDetailResponse,
 } from '../types/video';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -41,16 +43,35 @@ export function analyzeLinks(rawText: string): Promise<AnalyzeResponse> {
   });
 }
 
-export function searchVideos(query: string, limit = 8): Promise<SearchResponse> {
-  return requestJson<SearchResponse>(
-    `/api/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
-  );
+export function searchVideos(
+  query: string,
+  options?: { order?: SearchOrder; duration?: number; limit?: number },
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    order: options?.order ?? 'totalrank',
+    duration: String(options?.duration ?? 0),
+    limit: String(options?.limit ?? 16),
+  });
+  return requestJson<SearchResponse>(`/api/search?${params.toString()}`);
+}
+
+export function getSeriesDetail(
+  url: string,
+  tags?: string[],
+): Promise<SeriesDetailResponse> {
+  const params = new URLSearchParams({ url });
+  if (tags && tags.length > 0) {
+    params.set('tags', tags.join(','));
+  }
+  return requestJson<SeriesDetailResponse>(`/api/series/detail?${params.toString()}`);
 }
 
 export function createBatch(
   items: BatchItemInput[],
   authorizedConfirmed: boolean,
   includeThumbnails = true,
+  meta?: { batchTitle?: string; batchThumbnail?: string | null; qualityLabel?: string },
 ): Promise<BatchJobState> {
   return requestJson<BatchJobState>('/api/batches', {
     method: 'POST',
@@ -58,6 +79,9 @@ export function createBatch(
       items,
       authorized_confirmed: authorizedConfirmed,
       include_thumbnails: includeThumbnails,
+      batch_title: meta?.batchTitle,
+      batch_thumbnail: meta?.batchThumbnail,
+      quality_label: meta?.qualityLabel,
     }),
   });
 }

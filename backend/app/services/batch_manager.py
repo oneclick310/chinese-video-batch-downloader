@@ -40,6 +40,9 @@ class _ManagedBatch:
     expires_at: datetime
     work_dir: Path
     include_thumbnails: bool = True
+    batch_title: Optional[str] = None
+    batch_thumbnail: Optional[str] = None
+    quality_label: Optional[str] = None
     items: list[_ManagedItem] = field(default_factory=list)
     zip_path: Optional[Path] = None
     zip_dirty: bool = True
@@ -87,6 +90,11 @@ class BatchManager:
             expires_at=now + timedelta(seconds=settings.file_ttl_seconds),
             work_dir=work_dir,
             include_thumbnails=request.include_thumbnails,
+            batch_title=request.batch_title
+            or (managed_items[0].state.title if managed_items else None),
+            batch_thumbnail=request.batch_thumbnail
+            or (managed_items[0].state.thumbnail if managed_items else None),
+            quality_label=request.quality_label,
             items=managed_items,
         )
         self._batches[batch_id] = batch
@@ -325,6 +333,9 @@ class BatchManager:
         )
         zip_ready = completed > 0
 
+        first_thumb = batch.batch_thumbnail or next(
+            (i.state.thumbnail for i in batch.items if i.state.thumbnail), None
+        )
         return BatchJobState(
             batch_id=batch.batch_id,
             status=batch_status,
@@ -335,6 +346,9 @@ class BatchManager:
             failed_items=failed,
             overall_progress=overall_progress,
             include_thumbnails=batch.include_thumbnails,
+            batch_title=batch.batch_title,
+            batch_thumbnail=first_thumb,
+            quality_label=batch.quality_label,
             zip_ready=zip_ready,
             zip_url=f"/api/downloads/{batch.batch_id}/zip" if zip_ready else None,
             items=[i.state for i in batch.items],

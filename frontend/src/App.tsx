@@ -4,6 +4,7 @@ import { BatchQueueList } from './components/BatchQueueList';
 import { Header } from './components/Header';
 import { InstallPwaBanner } from './components/InstallPwaBanner';
 import { SearchPanel } from './components/SearchPanel';
+import { SeriesDetailView } from './components/SeriesDetailView';
 import { UrlInputBox } from './components/UrlInputBox';
 import { VideoReviewList } from './components/VideoReviewList';
 import { getDictionary } from './i18n';
@@ -13,6 +14,7 @@ import {
   createBatch,
   getBatchStatus,
   getHealth,
+  getSeriesDetail,
   retryBatchItem,
   searchVideos,
 } from './services/api';
@@ -20,13 +22,17 @@ import type {
   AnalyzedVideo,
   BatchItemInput,
   BatchJobState,
+  EpisodeItem,
   HealthInfo,
   Language,
+  SearchOrder,
   SearchResponse,
+  SearchResultItem,
+  SeriesDetailResponse,
 } from './types/video';
 import { extractLinksPreview } from './utils/urlExtractor';
 
-type AppStep = 'input' | 'review' | 'queue';
+type AppStep = 'input' | 'detail' | 'review' | 'queue';
 type InputMode = 'paste' | 'search';
 
 function isStandalonePwa(): boolean {
@@ -66,10 +72,15 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchOrder, setSearchOrder] = useState<SearchOrder>('totalrank');
+  const [searchDuration, setSearchDuration] = useState<number>(0);
   const [searching, setSearching] = useState<boolean>(false);
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
-  const [selectedSearchIds, setSelectedSearchIds] = useState<Record<string, boolean>>({});
   const [searchError, setSearchError] = useState<string | null>(null);
+
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+  const [activeDetail, setActiveDetail] = useState<SeriesDetailResponse | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [startingBatch, setStartingBatch] = useState<boolean>(false);
@@ -152,9 +163,13 @@ export function App() {
     setErrorMessage(null);
   };
 
-  const handleRunSearch = async () => {
+  const runSearchRequest = async (
+    q: string,
+    orderVal: SearchOrder,
+    durVal: number,
+  ) => {
     setSearchError(null);
-    const trimmed = searchQuery.trim();
+    const trimmed = q.trim();
     if (!trimmed) {
       setSearchError(t.emptySearchError);
       return;
@@ -162,13 +177,12 @@ export function App() {
 
     setSearching(true);
     try {
-      const res = await searchVideos(trimmed, Math.min(8, maxBatchSize));
-      const nextSel: Record<string, boolean> = {};
-      for (const item of res.results) {
-        nextSel[item.id] = true;
-      }
+      const res = await searchVideos(trimmed, {
+        order: orderVal,
+        duration: durVal,
+        limit: 16,
+      });
       setSearchResult(res);
-      setSelectedSearchIds(nextSel);
       setServerOnline(true);
     } catch (err) {
       setSearchError((err as Error).message || t.errors.download_failed);
@@ -177,42 +191,82 @@ export function App() {
     }
   };
 
-  const handleToggleSelectAllSearch = () => {
-    if (!searchResult) return;
-    const results = searchResult.results;
-    const allSelected = results.length > 0 && results.every((r) => selectedSearchIds[r.id]);
-    const next: Record<string, boolean> = {};
-    for (const r of results) {
-      next[r.id] = !allSelected;
+  const handleChangeOrder = (nextOrder: SearchOrder) => {
+    setSearchOrder(nextOrder);
+    if (searchQuery.trim() && searchResult) {
+      void runSearchRequest(searchQuery, nextOrder, searchDuration);
     }
-    setSelectedSearchIds(next);
   };
 
-  const handleDownloadSearchSelected = async () => {
-    if (!searchResult) return;
+  const handleChangeDuration = (nextDuration: number) => {
+    setSearchDuration(nextDuration);
+    if (searchQuery.trim() && searchResult) {
+      void runSearchRequest(searchQuery, searchOrder, nextDuration);
+    }
+  };
+
+  const handleOpenPosterDetail = async (item: SearchResultItem) => {
     setSearchError(null);
+    setDetailError(null);
+    setLoadingDetailId(item.id);
+    try {
+      const detail = await getSeriesDetail(item.url, item.tags);
+      setActiveDetail(detail);
+      setStep('detail');
+      setServerOnline(true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setSearchError((err as Error).message || t.errors.download_failed);
+    } finally {
+      setLoadingDetailId(null);
+    }
+  };
+
+  const handleDownloadFromDetail = async ({
+    episodes,
+    formatId,
+    qualityLabel,
+  }: {
+    episodes: EpisodeItem[];
+    formatId: string;
+    qualityLabel: string;
+  }) => {
+    if (!activeDetail) return;
+    setDetailError(null);
     if (!authorizedConfirmed) {
-      setSearchError(t.confirmAuthError);
+      setDetailError(t.confirmAuthError);
       return;
     }
-    const chosen = searchResult.results.filter((r) => selectedSearchIds[r.id]);
-    if (chosen.length === 0) return;
+    if (episodes.length === 0) return;
 
     setStartingBatch(true);
     try {
-      const payload: BatchItemInput[] = chosen.map((item) => ({
-        url: item.url,
-        platform: item.platform,
-        format_id: 'best',
-        title: item.title,
-        thumbnail: item.thumbnail,
+      const payload: BatchItemInput[] = episodes.map((ep) => ({
+        url: ep.url,
+        platform: activeDetail.platform,
+        format_id: formatId,
+        title:
+          episodes.length > 1
+            ? `${activeDetail.title} - E${String(ep.number).padStart(2, '0')}`
+            : ep.title || activeDetail.title,
+        thumbnail: ep.thumbnail || activeDetail.thumbnail,
       }));
-      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
+      const batch = await createBatch(
+        payload,
+        authorizedConfirmed,
+        includeThumbnails,
+        {
+          batchTitle: activeDetail.title,
+          batchThumbnail: activeDetail.thumbnail,
+          qualityLabel,
+        },
+      );
       setActiveBatch(batch);
       setStep('queue');
       setServerOnline(true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
-      setSearchError((err as Error).message || t.errors.download_failed);
+      setDetailError((err as Error).message || t.errors.download_failed);
     } finally {
       setStartingBatch(false);
     }
@@ -269,7 +323,9 @@ export function App() {
         format_id: 'best',
         title: `${t.platforms[link.platform]} #${idx + 1}`,
       }));
-      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
+      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails, {
+        qualityLabel: 'Best MP4',
+      });
       setActiveBatch(batch);
       setStep('queue');
       setServerOnline(true);
@@ -296,7 +352,11 @@ export function App() {
         title: item.title,
         thumbnail: item.thumbnail,
       }));
-      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
+      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails, {
+        batchTitle: chosen[0]?.title,
+        batchThumbnail: chosen[0]?.thumbnail,
+        qualityLabel: 'MP4',
+      });
       setActiveBatch(batch);
       setStep('queue');
       setServerOnline(true);
@@ -418,28 +478,44 @@ export function App() {
               <SearchPanel
                 t={t}
                 query={searchQuery}
+                order={searchOrder}
+                durationFilter={searchDuration}
                 searching={searching}
-                startingBatch={startingBatch}
+                loadingDetailId={loadingDetailId}
                 searchResult={searchResult}
-                selectedIds={selectedSearchIds}
-                includeThumbnails={includeThumbnails}
-                authorizedConfirmed={authorizedConfirmed}
                 errorMessage={searchError}
                 onChangeQuery={(val) => {
                   setSearchQuery(val);
                   if (searchError) setSearchError(null);
                 }}
-                onSearch={handleRunSearch}
-                onToggleItem={(id, checked) =>
-                  setSelectedSearchIds((prev) => ({ ...prev, [id]: checked }))
+                onChangeOrder={handleChangeOrder}
+                onChangeDuration={handleChangeDuration}
+                onSearch={() =>
+                  void runSearchRequest(searchQuery, searchOrder, searchDuration)
                 }
-                onToggleSelectAll={handleToggleSelectAllSearch}
-                onToggleIncludeThumbnails={setIncludeThumbnails}
-                onToggleAuthorized={setAuthorizedConfirmed}
-                onDownloadSelected={handleDownloadSearchSelected}
+                onSelectCard={(item) => void handleOpenPosterDetail(item)}
               />
             )}
           </>
+        )}
+
+        {step === 'detail' && activeDetail && (
+          <SeriesDetailView
+            t={t}
+            detail={activeDetail}
+            maxBatchSize={maxBatchSize}
+            includeThumbnails={includeThumbnails}
+            authorizedConfirmed={authorizedConfirmed}
+            startingBatch={startingBatch}
+            errorMessage={detailError}
+            onToggleIncludeThumbnails={setIncludeThumbnails}
+            onToggleAuthorized={setAuthorizedConfirmed}
+            onBack={() => {
+              setStep('input');
+              setInputMode('search');
+            }}
+            onStartDownload={(params) => void handleDownloadFromDetail(params)}
+          />
         )}
 
         {step === 'review' && (
@@ -473,6 +549,7 @@ export function App() {
               setRawText('');
               setErrorMessage(null);
               setSearchError(null);
+              setDetailError(null);
               setStep('input');
             }}
           />

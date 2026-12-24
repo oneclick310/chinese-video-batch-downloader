@@ -227,10 +227,16 @@ def test_batch_download_and_zip_flow(monkeypatch, tmp_path: Path):
 
 
 def test_search_endpoint(monkeypatch):
-    from app.models.schemas import SearchResultItem
+    from app.models.schemas import (
+        EpisodeItem,
+        QualityOption,
+        SearchResultItem,
+        SeasonInfo,
+        SeriesDetailResponse,
+    )
     from app.services import search as search_module
 
-    def fake_search_bilibili(query: str, limit: int):
+    async def fake_search_web_api(query: str, order: str = "totalrank", duration: int = 0, limit: int = 16):
         return [
             SearchResultItem(
                 id="BV1test123456",
@@ -239,14 +245,38 @@ def test_search_endpoint(monkeypatch):
                 title=f"{query} 完整体验",
                 thumbnail="https://i0.hdslb.com/cover.jpg",
                 duration=125.0,
+                duration_text="2:05",
                 uploader="Traveler",
+                tags=["AI短剧", "完整版"],
             )
         ]
 
-    monkeypatch.setattr(search_module, "_search_bilibili_sync", fake_search_bilibili)
+    async def fake_series_detail(url: str, fallback_tags=None):
+        return SeriesDetailResponse(
+            id="BV1test123456",
+            url="https://www.bilibili.com/video/BV1test123456",
+            platform=PlatformType.BILIBILI,
+            title="测试合集",
+            thumbnail="https://i0.hdslb.com/cover.jpg",
+            description="简介测试",
+            uploader="Traveler",
+            tags=list(fallback_tags or []),
+            total_duration=600.0,
+            episode_count=3,
+            seasons=[SeasonInfo(index=0, label="S1", title="测试合集", episode_count=3)],
+            episodes=[
+                EpisodeItem(number=1, season_index=0, title="EP1", url="https://www.bilibili.com/video/BV1test123456?p=1", duration=200.0),
+                EpisodeItem(number=2, season_index=0, title="EP2", url="https://www.bilibili.com/video/BV1test123456?p=2", duration=200.0),
+                EpisodeItem(number=3, season_index=0, title="EP3", url="https://www.bilibili.com/video/BV1test123456?p=3", duration=200.0),
+            ],
+            formats=[QualityOption(format_id="max_1080", label="1080p", height=1080, ext="mp4")],
+        )
+
+    monkeypatch.setattr(search_module, "_search_bilibili_web_api", fake_search_web_api)
+    monkeypatch.setattr("app.api.routes_search.get_bilibili_series_detail", fake_series_detail)
 
     with TestClient(app) as client:
-        res = client.get("/api/search", params={"q": "旅行vlog", "limit": 5})
+        res = client.get("/api/search", params={"q": "旅行vlog", "order": "click", "duration": 2, "limit": 12})
         assert res.status_code == 200
         body = res.json()
         assert body["query"] == "旅行vlog"
@@ -254,6 +284,16 @@ def test_search_endpoint(monkeypatch):
         assert body["results"][0]["url"] == "https://www.bilibili.com/video/BV1test123456"
         shortcut_platforms = {sc["platform"] for sc in body["shortcuts"]}
         assert {"douyin", "kuaishou", "xiaohongshu", "bilibili"}.issubset(shortcut_platforms)
+
+        detail_res = client.get(
+            "/api/series/detail",
+            params={"url": "https://www.bilibili.com/video/BV1test123456", "tags": "AI短剧,网剧"},
+        )
+        assert detail_res.status_code == 200
+        detail = detail_res.json()
+        assert detail["episode_count"] == 3
+        assert len(detail["episodes"]) == 3
+        assert detail["seasons"][0]["label"] == "S1"
 
 
 def test_canonicalize_platform_urls():

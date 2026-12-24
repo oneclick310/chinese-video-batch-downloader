@@ -80,6 +80,8 @@ export function BatchQueueList({
     return item.error || t.errors.download_failed;
   };
 
+  const heroThumbSrc = buildThumbnailProxyUrl(batch.batch_thumbnail);
+
   return (
     <section className="surface-card" aria-label={t.queueTitle}>
       <div className="section-header">
@@ -103,25 +105,47 @@ export function BatchQueueList({
         </button>
       </div>
 
-      <div className="overall-bar-box">
-        <div className="overall-bar-header">
-          <span>{t.overallProgress}</span>
-          <span>{Math.round(batch.overall_progress)}%</span>
-        </div>
-        <div className="progress-track">
-          <div
-            className={`progress-fill ${
-              batch.status === 'completed'
-                ? 'completed'
-                : batch.status === 'failed'
-                  ? 'failed'
-                  : ''
-            }`}
-            style={{ width: `${Math.min(100, Math.max(0, batch.overall_progress))}%` }}
-          />
+      {/* Photo-6 inspired batch summary progress card */}
+      <div className="batch-progress-hero">
+        <div className="batch-progress-thumb">
+          {heroThumbSrc ? (
+            <img src={heroThumbSrc} alt={batch.batch_title || t.queueTitle} />
+          ) : (
+            <Film size={22} />
+          )}
         </div>
 
-        {batch.zip_ready && batch.zip_url && (
+        <div className="batch-progress-body">
+          <div className="batch-progress-top">
+            <span className="batch-progress-title">
+              {batch.batch_title || t.queueTitle}
+            </span>
+            {batch.quality_label && (
+              <span className="quality-tag-pill">{batch.quality_label}</span>
+            )}
+          </div>
+
+          <div className="progress-track">
+            <div
+              className={`progress-fill-warm ${batch.status === 'completed' ? 'completed' : ''}`}
+              style={{ width: `${Math.min(100, Math.max(0, batch.overall_progress))}%` }}
+            />
+          </div>
+
+          <div className="batch-progress-foot">
+            <span>
+              {interpolate(t.completedSummary, {
+                done: batch.completed_items,
+                total: batch.total_items,
+              })}
+            </span>
+            <span>{Math.round(batch.overall_progress)}%</span>
+          </div>
+        </div>
+      </div>
+
+      {batch.zip_ready && batch.zip_url && (
+        <div style={{ marginBottom: 12 }}>
           <a
             id="btn-download-all-zip"
             href={buildMediaUrl(batch.zip_url)}
@@ -133,8 +157,8 @@ export function BatchQueueList({
               {batch.include_thumbnails ? t.downloadAllZipWithThumb : t.downloadAllZip}
             </span>
           </a>
-        )}
-      </div>
+        </div>
+      )}
 
       {batch.completed_items > 0 && (
         <div className="alert-box info" style={{ marginTop: 0, marginBottom: 12 }}>
@@ -192,14 +216,13 @@ export function BatchQueueList({
 
               <div className="progress-track">
                 <div
-                  className={`progress-fill ${
-                    item.status === 'completed'
-                      ? 'completed'
-                      : isFailedOrCancelled
-                        ? 'failed'
-                        : ''
+                  className={`progress-fill-warm ${
+                    item.status === 'completed' ? 'completed' : ''
                   }`}
-                  style={{ width: `${Math.min(100, Math.max(0, item.progress))}%` }}
+                  style={{
+                    width: `${Math.min(100, Math.max(0, item.progress))}%`,
+                    background: isFailedOrCancelled ? 'var(--danger)' : undefined,
+                  }}
                 />
               </div>
 

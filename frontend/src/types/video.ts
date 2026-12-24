@@ -58,7 +58,11 @@ export interface SearchResultItem {
   title: string;
   thumbnail?: string | null;
   duration?: number | null;
+  duration_text?: string | null;
   uploader?: string | null;
+  description?: string | null;
+  tags: string[];
+  play_count?: number | null;
 }
 
 export interface ExternalSearchShortcut {
@@ -72,6 +76,38 @@ export interface SearchResponse {
   results: SearchResultItem[];
   shortcuts: ExternalSearchShortcut[];
   note?: string | null;
+}
+
+export interface EpisodeItem {
+  number: number;
+  season_index: number;
+  title: string;
+  url: string;
+  duration?: number | null;
+  thumbnail?: string | null;
+}
+
+export interface SeasonInfo {
+  index: number;
+  label: string;
+  title: string;
+  episode_count: number;
+}
+
+export interface SeriesDetailResponse {
+  id: string;
+  url: string;
+  platform: PlatformType;
+  title: string;
+  thumbnail?: string | null;
+  description?: string | null;
+  uploader?: string | null;
+  tags: string[];
+  total_duration?: number | null;
+  episode_count: number;
+  seasons: SeasonInfo[];
+  episodes: EpisodeItem[];
+  formats: QualityOption[];
 }
 
 export interface BatchItemInput {
@@ -110,6 +146,9 @@ export interface BatchJobState {
   failed_items: number;
   overall_progress: number;
   include_thumbnails: boolean;
+  batch_title?: string | null;
+  batch_thumbnail?: string | null;
+  quality_label?: string | null;
   zip_ready: boolean;
   zip_url?: string | null;
   items: BatchItemState[];
@@ -131,3 +170,4 @@ export interface ExtractedLinkPreview {
 }
 
 export type Language = 'km' | 'en';
+export type SearchOrder = 'totalrank' | 'click' | 'pubdate';

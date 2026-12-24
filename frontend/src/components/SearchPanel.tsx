@@ -1,66 +1,61 @@
-import {
-  AlertCircle,
-  CheckSquare,
-  Download,
-  ExternalLink,
-  Film,
-  Image as ImageIcon,
-  Loader2,
-  Search,
-  Square,
-} from 'lucide-react';
+import { AlertCircle, ExternalLink, Film, Loader2, Search } from 'lucide-react';
 import { interpolate, type Translations } from '../i18n';
 import { buildThumbnailProxyUrl } from '../services/api';
-import type { SearchResponse } from '../types/video';
-import { formatDuration } from '../utils/urlExtractor';
+import type { SearchOrder, SearchResponse, SearchResultItem } from '../types/video';
 
 interface SearchPanelProps {
   t: Translations;
   query: string;
+  order: SearchOrder;
+  durationFilter: number;
   searching: boolean;
-  startingBatch: boolean;
+  loadingDetailId: string | null;
   searchResult: SearchResponse | null;
-  selectedIds: Record<string, boolean>;
-  includeThumbnails: boolean;
-  authorizedConfirmed: boolean;
   errorMessage: string | null;
   onChangeQuery: (value: string) => void;
+  onChangeOrder: (order: SearchOrder) => void;
+  onChangeDuration: (duration: number) => void;
   onSearch: () => void;
-  onToggleItem: (id: string, checked: boolean) => void;
-  onToggleSelectAll: () => void;
-  onToggleIncludeThumbnails: (checked: boolean) => void;
-  onToggleAuthorized: (checked: boolean) => void;
-  onDownloadSelected: () => void;
+  onSelectCard: (item: SearchResultItem) => void;
 }
 
 export function SearchPanel({
   t,
   query,
+  order,
+  durationFilter,
   searching,
-  startingBatch,
+  loadingDetailId,
   searchResult,
-  selectedIds,
-  includeThumbnails,
-  authorizedConfirmed,
   errorMessage,
   onChangeQuery,
+  onChangeOrder,
+  onChangeDuration,
   onSearch,
-  onToggleItem,
-  onToggleSelectAll,
-  onToggleIncludeThumbnails,
-  onToggleAuthorized,
-  onDownloadSelected,
+  onSelectCard,
 }: SearchPanelProps) {
   const results = searchResult?.results ?? [];
-  const selectedCount = results.filter((r) => selectedIds[r.id]).length;
-  const allSelected = results.length > 0 && selectedCount === results.length;
-  const busy = searching || startingBatch;
+  const busy = searching || loadingDetailId !== null;
+
+  const orderOptions: Array<{ value: SearchOrder; label: string }> = [
+    { value: 'totalrank', label: t.filterOrderRank },
+    { value: 'click', label: t.filterOrderClick },
+    { value: 'pubdate', label: t.filterOrderNew },
+  ];
+
+  const durationOptions: Array<{ value: number; label: string }> = [
+    { value: 0, label: t.filterDurAll },
+    { value: 1, label: t.filterDurShort },
+    { value: 2, label: t.filterDurMid },
+    { value: 3, label: t.filterDurLong },
+    { value: 4, label: t.filterDurExtra },
+  ];
 
   return (
-    <section className="surface-card" aria-label={t.tabSearch}>
+    <section className="surface-card" aria-label={t.browseTitle}>
       <div className="field-header">
-        <label htmlFor="chinese-search-input" className="field-label">
-          {t.searchLabel}
+        <label htmlFor="chinese-search-input" className="field-label" style={{ fontSize: '1.05rem' }}>
+          {t.browseTitle}
         </label>
       </div>
 
@@ -92,6 +87,35 @@ export function SearchPanel({
         </button>
       </form>
 
+      {/* Clean Browse filter pills inspired by photo-3 */}
+      <div className="filter-pills-row" aria-label="Sort filters">
+        {orderOptions.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            className={`filter-pill ${order === opt.value ? 'active' : ''}`}
+            onClick={() => onChangeOrder(opt.value)}
+            disabled={busy}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="filter-pills-row" aria-label="Duration filters" style={{ marginTop: 8 }}>
+        {durationOptions.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            className={`filter-pill ${durationFilter === opt.value ? 'active' : ''}`}
+            onClick={() => onChangeDuration(opt.value)}
+            disabled={busy}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
       {errorMessage && (
         <div className="alert-box error" role="alert">
           <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -99,138 +123,68 @@ export function SearchPanel({
         </div>
       )}
 
+      {loadingDetailId && (
+        <div className="alert-box info" role="status">
+          <Loader2 size={16} className="spin" style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>{t.loadingDetail}</span>
+        </div>
+      )}
+
       {searchResult && (
-        <div style={{ marginTop: 16 }}>
+        <div style={{ marginTop: 14 }}>
           {results.length > 0 ? (
             <>
-              <div className="section-header" style={{ marginBottom: 10 }}>
-                <h2 className="section-title" style={{ fontSize: '0.96rem' }}>
+              <div className="section-header" style={{ marginBottom: 4 }}>
+                <h2 className="section-title" style={{ fontSize: '0.94rem' }}>
                   {interpolate(t.searchResultsTitle, { count: results.length })}
                 </h2>
-                <button
-                  id="btn-toggle-select-all"
-                  type="button"
-                  className="subtle-btn"
-                  onClick={onToggleSelectAll}
-                  disabled={busy}
-                >
-                  {allSelected ? <Square size={14} /> : <CheckSquare size={14} />}
-                  <span>{allSelected ? t.unselectAllBtn : t.selectAllBtn}</span>
-                </button>
               </div>
 
-              <div className="video-list">
+              <div className="poster-grid">
                 {results.map((item) => {
                   const thumbSrc = buildThumbnailProxyUrl(item.thumbnail);
-                  const durationLabel = formatDuration(item.duration);
-                  const checked = Boolean(selectedIds[item.id]);
+                  const isLoadingThis = loadingDetailId === item.id;
 
                   return (
-                    <article key={item.id} className="video-row">
-                      <label
-                        className="video-row-top"
-                        style={{ cursor: 'pointer', alignItems: 'flex-start' }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => onToggleItem(item.id, e.target.checked)}
-                          disabled={busy}
-                          style={{
-                            width: 20,
-                            height: 20,
-                            marginTop: 4,
-                            accentColor: 'var(--accent)',
-                            flexShrink: 0,
-                          }}
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="poster-card"
+                      onClick={() => onSelectCard(item)}
+                      disabled={busy}
+                      aria-label={item.title}
+                    >
+                      {thumbSrc ? (
+                        <img
+                          src={thumbSrc}
+                          alt={item.title}
+                          className="poster-card-img"
+                          loading="lazy"
                         />
-
-                        <div className="video-thumb-wrap">
-                          {thumbSrc ? (
-                            <img
-                              src={thumbSrc}
-                              alt={item.title}
-                              className="video-thumb"
-                              loading="lazy"
-                            />
-                          ) : (
-                            <Film size={22} aria-hidden="true" />
-                          )}
-                          {durationLabel && (
-                            <span className="duration-badge">{durationLabel}</span>
-                          )}
+                      ) : (
+                        <div className="poster-card-placeholder">
+                          <Film size={28} />
                         </div>
+                      )}
 
-                        <div className="video-meta">
-                          <h3 className="video-title">{item.title}</h3>
-                          <div className="meta-badges">
-                            <span className="badge platform">
-                              {t.platforms[item.platform]}
-                            </span>
-                            {item.uploader && (
-                              <span className="badge platform">{item.uploader}</span>
+                      <div className="poster-card-overlay">
+                        <h3 className="poster-card-title">{item.title}</h3>
+                        <div className="poster-card-footer">
+                          <span className="poster-card-author">
+                            {item.uploader || t.platforms[item.platform]}
+                          </span>
+                          <span className="poster-card-badge">
+                            {isLoadingThis ? (
+                              <Loader2 size={11} className="spin" />
+                            ) : (
+                              item.duration_text || 'MP4'
                             )}
-                          </div>
+                          </span>
                         </div>
-                      </label>
-                    </article>
+                      </div>
+                    </button>
                   );
                 })}
-              </div>
-
-              <label
-                className="auth-check-row"
-                htmlFor="chk-search-include-thumb"
-                style={{ marginTop: 12 }}
-              >
-                <input
-                  id="chk-search-include-thumb"
-                  type="checkbox"
-                  checked={includeThumbnails}
-                  onChange={(e) => onToggleIncludeThumbnails(e.target.checked)}
-                  disabled={busy}
-                />
-                <span className="auth-check-text" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <ImageIcon size={15} style={{ flexShrink: 0 }} />
-                  <span>{t.includeThumbnailsLabel}</span>
-                </span>
-              </label>
-
-              <label
-                className="auth-check-row"
-                htmlFor="chk-search-authorized"
-                style={{ marginTop: 8 }}
-              >
-                <input
-                  id="chk-search-authorized"
-                  type="checkbox"
-                  checked={authorizedConfirmed}
-                  onChange={(e) => onToggleAuthorized(e.target.checked)}
-                  disabled={busy}
-                />
-                <span className="auth-check-text">{t.authCheckboxLabel}</span>
-              </label>
-
-              <div style={{ marginTop: 14 }}>
-                <button
-                  id="btn-search-download-selected"
-                  type="button"
-                  className="btn-primary"
-                  style={{ width: '100%' }}
-                  onClick={onDownloadSelected}
-                  disabled={busy || selectedCount === 0}
-                >
-                  {startingBatch ? (
-                    <Loader2 size={18} className="spin" />
-                  ) : (
-                    <Download size={18} />
-                  )}
-                  <span>
-                    {startingBatch
-                      ? t.startingBatchBtn
-                      : interpolate(t.searchDownloadSelected, { count: selectedCount })}
-                  </span>
-                </button>
               </div>
             </>
           ) : (

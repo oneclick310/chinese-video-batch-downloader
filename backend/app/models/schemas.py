@@ -1,4 +1,4 @@
-"""Pydantic schemas for URL analysis, public search, batch jobs, and download responses."""
+"""Pydantic schemas for URL analysis, public search, series detail, batch jobs, and download responses."""
 
 from __future__ import annotations
 
@@ -76,7 +76,11 @@ class SearchResultItem(BaseModel):
     title: str
     thumbnail: Optional[str] = None
     duration: Optional[float] = None
+    duration_text: Optional[str] = None
     uploader: Optional[str] = None
+    description: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    play_count: Optional[int] = None
 
 
 class ExternalSearchShortcut(BaseModel):
@@ -92,6 +96,38 @@ class SearchResponse(BaseModel):
     note: Optional[str] = None
 
 
+class EpisodeItem(BaseModel):
+    number: int
+    season_index: int = 0
+    title: str
+    url: str
+    duration: Optional[float] = None
+    thumbnail: Optional[str] = None
+
+
+class SeasonInfo(BaseModel):
+    index: int
+    label: str
+    title: str
+    episode_count: int
+
+
+class SeriesDetailResponse(BaseModel):
+    id: str
+    url: str
+    platform: PlatformType
+    title: str
+    thumbnail: Optional[str] = None
+    description: Optional[str] = None
+    uploader: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    total_duration: Optional[float] = None
+    episode_count: int
+    seasons: list[SeasonInfo] = Field(default_factory=list)
+    episodes: list[EpisodeItem] = Field(default_factory=list)
+    formats: list[QualityOption] = Field(default_factory=list)
+
+
 class BatchItemInput(BaseModel):
     url: str = Field(..., min_length=5, max_length=2048)
     format_id: str = Field(default="best", max_length=128)
@@ -104,6 +140,9 @@ class CreateBatchRequest(BaseModel):
     items: list[BatchItemInput] = Field(..., min_length=1)
     authorized_confirmed: bool = True
     include_thumbnails: bool = True
+    batch_title: Optional[str] = Field(default=None, max_length=200)
+    batch_thumbnail: Optional[str] = Field(default=None, max_length=2048)
+    quality_label: Optional[str] = Field(default=None, max_length=40)
 
 
 class BatchItemState(BaseModel):
@@ -134,6 +173,9 @@ class BatchJobState(BaseModel):
     failed_items: int
     overall_progress: float
     include_thumbnails: bool = True
+    batch_title: Optional[str] = None
+    batch_thumbnail: Optional[str] = None
+    quality_label: Optional[str] = None
     zip_ready: bool = False
     zip_url: Optional[str] = None
     items: list[BatchItemState]
