@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { interpolate, type Translations } from '../i18n';
-import { buildThumbnailProxyUrl } from '../services/api';
+import { buildPreviewStreamUrl, buildThumbnailProxyUrl } from '../services/api';
 import type { EpisodeItem, SeriesDetailResponse } from '../types/video';
 import { formatBytes, formatDuration } from '../utils/urlExtractor';
 
@@ -32,14 +32,6 @@ interface SeriesDetailViewProps {
     formatId: string;
     qualityLabel: string;
   }) => void;
-}
-
-function buildBilibiliPlayerUrl(ep: EpisodeItem, fallbackBvid: string): string {
-  const bvidMatch = ep.url.match(/(BV[0-9A-Za-z]{10})/);
-  const bvid = bvidMatch ? bvidMatch[1] : fallbackBvid;
-  const pMatch = ep.url.match(/[?&]p=(\d+)/);
-  const page = pMatch ? pMatch[1] : '1';
-  return `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&p=${encodeURIComponent(page)}&high_quality=1&autoplay=0`;
 }
 
 export function SeriesDetailView({
@@ -272,15 +264,17 @@ export function SeriesDetailView({
             </div>
           </div>
 
-          {/* Inline Bilibili Video Player when Play is tapped */}
+          {/* Native HTML5 Video Player streaming exact episode MP4 via /api/preview */}
           {showPlayer && activePreview && (
             <div className="inline-player-wrap">
-              <iframe
-                src={buildBilibiliPlayerUrl(activePreview, detail.id)}
-                title={activePreview.title}
+              <video
+                key={activePreview.url}
+                src={buildPreviewStreamUrl(activePreview.url) || undefined}
+                poster={buildThumbnailProxyUrl(activePreview.thumbnail || detail.thumbnail) || undefined}
+                controls
+                playsInline
+                preload="metadata"
                 className="inline-player-iframe"
-                allowFullScreen
-                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
               />
               <div className="inline-player-bar">
                 <span>

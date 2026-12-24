@@ -116,3 +116,8 @@ export function buildThumbnailProxyUrl(thumbnailUrl?: string | null): string | n
   if (!thumbnailUrl) return null;
   return `${API_BASE}/api/thumbnail?url=${encodeURIComponent(thumbnailUrl)}`;
 }
+
+export function buildPreviewStreamUrl(videoUrl?: string | null): string | null {
+  if (!videoUrl) return null;
+  return `${API_BASE}/api/preview?url=${encodeURIComponent(videoUrl)}`;
+}

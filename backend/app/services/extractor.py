@@ -60,6 +60,143 @@ SHORT_LINK_HOSTS = {
     "v.kuaishouapp.com",
 }
 
+BVID_EXTRACT_RE = re.compile(r"(BV[0-9A-Za-z]{8,14})")
+_BILI_STREAM_CACHE: dict[str, tuple[float, str, str, Optional[str]]] = {}
+
+
+def _qn_for_format(format_id: str) -> int:
+    if format_id == "max_360":
+        return 16
+    if format_id == "max_480":
+        return 32
+    if format_id == "max_720":
+        return 64
+    return 80  # 1080p / best
+
+
+async def resolve_bilibili_mp4_stream(
+    url: str,
+    format_id: str = "best",
+) -> Optional[tuple[str, str, Optional[str]]]:
+    """Resolve a public Bilibili video/part URL (?p=N) into (mp4_stream_url, title, thumbnail_url)."""
+    import time
+    from urllib.parse import parse_qs
+
+    match = BVID_EXTRACT_RE.search(url or "")
+    if not match:
+        return None
+    bvid = match.group(1)
+    parsed = urlparse(url)
+    p_vals = parse_qs(parsed.query).get("p")
+    page_num = int(p_vals[0]) if p_vals and p_vals[0].isdigit() else 1
+    qn = _qn_for_format(format_id)
+
+    cache_key = f"{bvid}:p{page_num}:qn{qn}"
+    cached = _BILI_STREAM_CACHE.get(cache_key)
+    if cached and (time.monotonic() - cached[0] < 300.0):
+        return cached[1], cached[2], cached[3]
+
+    headers = {
+        **DESKTOP_HEADERS,
+        "Referer": f"https://www.bilibili.com/video/{bvid}",
+        "Origin": "https://www.bilibili.com",
+    }
+
+    async with httpx.AsyncClient(
+        headers=headers,
+        timeout=settings.request_timeout_seconds,
+        follow_redirects=True,
+    ) as client:
+        try:
+            await client.get("https://www.bilibili.com/")
+        except Exception:
+            pass
+
+        cid: Optional[int] = None
+        title = bvid
+        thumb: Optional[str] = None
+
+        try:
+            rv = await client.get(
+                "https://api.bilibili.com/x/web-interface/view",
+                params={"bvid": bvid},
+            )
+            if rv.status_code == 200:
+                vp = rv.json()
+                if vp.get("code") == 0 and isinstance(vp.get("data"), dict):
+                    vdata = vp["data"]
+                    title = str(vdata.get("title") or bvid).strip()
+                    raw_pic = vdata.get("pic")
+                    if isinstance(raw_pic, str) and raw_pic:
+                        thumb = raw_pic.replace("http://", "https://", 1)
+                        if thumb.startswith("//"):
+                            thumb = f"https:{thumb}"
+                    pages = vdata.get("pages") or []
+                    if pages:
+                        target_page = next(
+                            (p for p in pages if p.get("page") == page_num),
+                            pages[min(page_num - 1, len(pages) - 1)],
+                        )
+                        cid = target_page.get("cid")
+                        if len(pages) > 1 and target_page.get("part"):
+                            title = f"{title} - P{page_num} {target_page['part']}"
+                    else:
+                        cid = vdata.get("cid")
+        except Exception:
+            pass
+
+        if cid is None:
+            try:
+                rp = await client.get(
+                    "https://api.bilibili.com/x/player/pagelist",
+                    params={"bvid": bvid},
+                )
+                if rp.status_code == 200:
+                    pp = rp.json()
+                    pages = pp.get("data") if pp.get("code") == 0 else []
+                    if isinstance(pages, list) and pages:
+                        target_page = next(
+                            (p for p in pages if p.get("page") == page_num),
+                            pages[min(page_num - 1, len(pages) - 1)],
+                        )
+                        cid = target_page.get("cid")
+                        if target_page.get("part"):
+                            title = str(target_page["part"]).strip()
+            except Exception:
+                pass
+
+        if not cid:
+            return None
+
+        # Try requested quality first, then fall back to 64/32 if higher qn requires login
+        for try_qn in dict.fromkeys([qn, 64, 32, 16]):
+            try:
+                rplay = await client.get(
+                    "https://api.bilibili.com/x/player/playurl",
+                    params={
+                        "bvid": bvid,
+                        "cid": cid,
+                        "qn": try_qn,
+                        "fnval": 1,
+                        "platform": "html5",
+                        "high_quality": 1,
+                    },
+                )
+                if rplay.status_code != 200:
+                    continue
+                pdata = rplay.json()
+                durls = ((pdata.get("data") or {}).get("durl") or [])
+                if durls and isinstance(durls[0].get("url"), str):
+                    stream_url = durls[0]["url"]
+                    ok, _ = validate_public_url(stream_url)
+                    if ok:
+                        _BILI_STREAM_CACHE[cache_key] = (time.monotonic(), stream_url, title, thumb)
+                        return stream_url, title, thumb
+            except Exception:
+                continue
+
+    return None
+
 
 @dataclass
 class PublicExtractedMedia:
@@ -500,6 +637,7 @@ async def _analyze_direct_url(url: str) -> AnalyzedVideo:
 
 def _ytdlp_analyze_sync(url: str, platform: PlatformType) -> AnalyzedVideo:
     """Run yt-dlp metadata extraction synchronously inside a worker thread."""
+    base_headers = DESKTOP_HEADERS if platform == PlatformType.BILIBILI else DEFAULT_HEADERS
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -507,7 +645,7 @@ def _ytdlp_analyze_sync(url: str, platform: PlatformType) -> AnalyzedVideo:
         "skip_download": True,
         "socket_timeout": settings.request_timeout_seconds,
         "http_headers": {
-            **DEFAULT_HEADERS,
+            **base_headers,
             **({"Referer": PLATFORM_REFERERS[platform]} if platform in PLATFORM_REFERERS else {}),
         },
     }
@@ -830,6 +968,7 @@ def _ytdlp_download_sync(
             progress_cb(95.0, "processing")
 
     outtmpl = str(dest_dir / f"{item_id}.%(ext)s")
+    base_headers = DESKTOP_HEADERS if platform == PlatformType.BILIBILI else DEFAULT_HEADERS
     ydl_opts: dict = {
         "format": format_selector,
         "outtmpl": outtmpl,
@@ -840,7 +979,7 @@ def _ytdlp_download_sync(
         "socket_timeout": settings.request_timeout_seconds,
         "progress_hooks": [progress_hook],
         "http_headers": {
-            **DEFAULT_HEADERS,
+            **base_headers,
             **({"Referer": PLATFORM_REFERERS[platform]} if platform in PLATFORM_REFERERS else {}),
         },
     }
@@ -904,50 +1043,77 @@ async def download_video(
 
     resolved_title = title_hint
     resolved_thumb_url = thumbnail_hint
+    file_path: Optional[Path] = None
+    safe_name: str = ""
 
-    # Dedicated public Kuaishou handler (since yt-dlp has no built-in Kuaishou extractor)
-    if final_platform == PlatformType.KUAISHOU:
-        media, k_err = await _fetch_kuaishou_public_media(resolved_url)
-        if not media:
-            if k_err == "auth_required":
-                raise RuntimeError("login required for this Kuaishou video")
-            if k_err == "not_found":
-                raise RuntimeError("404 not found")
-            raise RuntimeError("platform risk control / anti-bot verify")
-        resolved_title = media.title or title_hint
-        resolved_thumb_url = media.thumbnail or thumbnail_hint
-        file_path, safe_name = await _download_direct_video(
-            url=media.video_url,
-            dest_dir=dest_dir,
-            title_hint=resolved_title,
-            progress_cb=progress_cb,
-            cancel_check=cancel_check,
-            extra_headers={"Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
-        )
-    else:
-        parsed_path = urlparse(resolved_url).path.lower()
-        if final_platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
+    # Fast, reliable Bilibili HTML5 MP4 stream path (handles exact multi-part ?p=N episodes)
+    if final_platform == PlatformType.BILIBILI and format_id != "audio_only":
+        bili_stream = await resolve_bilibili_mp4_stream(resolved_url, format_id=format_id)
+        if bili_stream:
+            stream_url, bili_title, bili_thumb = bili_stream
+            resolved_title = title_hint or bili_title
+            resolved_thumb_url = thumbnail_hint or bili_thumb
+            try:
+                file_path, safe_name = await _download_direct_video(
+                    url=stream_url,
+                    dest_dir=dest_dir,
+                    title_hint=resolved_title,
+                    progress_cb=progress_cb,
+                    cancel_check=cancel_check,
+                    extra_headers={
+                        **DESKTOP_HEADERS,
+                        "Referer": PLATFORM_REFERERS[PlatformType.BILIBILI],
+                    },
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                file_path = None
+
+    if file_path is None:
+        # Dedicated public Kuaishou handler (since yt-dlp has no built-in Kuaishou extractor)
+        if final_platform == PlatformType.KUAISHOU:
+            media, k_err = await _fetch_kuaishou_public_media(resolved_url)
+            if not media:
+                if k_err == "auth_required":
+                    raise RuntimeError("login required for this Kuaishou video")
+                if k_err == "not_found":
+                    raise RuntimeError("404 not found")
+                raise RuntimeError("platform risk control / anti-bot verify")
+            resolved_title = media.title or title_hint
+            resolved_thumb_url = media.thumbnail or thumbnail_hint
             file_path, safe_name = await _download_direct_video(
-                url=resolved_url,
+                url=media.video_url,
                 dest_dir=dest_dir,
-                title_hint=title_hint,
+                title_hint=resolved_title,
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
+                extra_headers={"Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
             )
         else:
-            file_path, safe_name, yt_title, yt_thumb = await asyncio.to_thread(
-                _ytdlp_download_sync,
-                resolved_url,
-                final_platform,
-                dest_dir,
-                item_id,
-                format_id,
-                title_hint,
-                progress_cb,
-                cancel_check,
-            )
-            resolved_title = yt_title or resolved_title
-            resolved_thumb_url = yt_thumb or resolved_thumb_url
+            parsed_path = urlparse(resolved_url).path.lower()
+            if final_platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
+                file_path, safe_name = await _download_direct_video(
+                    url=resolved_url,
+                    dest_dir=dest_dir,
+                    title_hint=title_hint,
+                    progress_cb=progress_cb,
+                    cancel_check=cancel_check,
+                )
+            else:
+                file_path, safe_name, yt_title, yt_thumb = await asyncio.to_thread(
+                    _ytdlp_download_sync,
+                    resolved_url,
+                    final_platform,
+                    dest_dir,
+                    item_id,
+                    format_id,
+                    title_hint,
+                    progress_cb,
+                    cancel_check,
+                )
+                resolved_title = yt_title or resolved_title
+                resolved_thumb_url = yt_thumb or resolved_thumb_url
 
     thumb_path: Optional[Path] = None
     thumb_name: Optional[str] = None
