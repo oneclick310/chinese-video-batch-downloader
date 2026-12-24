@@ -24,7 +24,7 @@ export function Header({
       <div className="top-header-inner">
         <div className="brand-group">
           <img
-            src="/icons/icon-192.png"
+            src="/icons/icon-192.png?v=2"
             alt={t.appTitle}
             className="brand-icon"
             width={36}
