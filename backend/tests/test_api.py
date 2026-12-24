@@ -236,7 +236,13 @@ def test_search_endpoint(monkeypatch):
     )
     from app.services import search as search_module
 
-    async def fake_search_web_api(query: str, order: str = "totalrank", duration: int = 0, limit: int = 16):
+    async def fake_search_web_api(
+        query: str,
+        order: str = "totalrank",
+        duration: int = 0,
+        limit: int = 16,
+        prefer_series: bool = True,
+    ):
         return [
             SearchResultItem(
                 id="BV1test123456",
@@ -248,6 +254,8 @@ def test_search_endpoint(monkeypatch):
                 duration_text="2:05",
                 uploader="Traveler",
                 tags=["AI短剧", "完整版"],
+                episode_count=60,
+                season_count=1,
             )
         ]
 

@@ -81,6 +81,8 @@ class SearchResultItem(BaseModel):
     description: Optional[str] = None
     tags: list[str] = Field(default_factory=list)
     play_count: Optional[int] = None
+    episode_count: int = 1
+    season_count: int = 1
 
 
 class ExternalSearchShortcut(BaseModel):

@@ -17,13 +17,13 @@ export interface GenreFilterOption {
 }
 
 export const GENRE_FILTERS: GenreFilterOption[] = [
-  { id: 'all', keyword: '短剧 合集', labelKey: 'genreAll' },
-  { id: 'drama', keyword: '短剧 全集', labelKey: 'genreDrama' },
-  { id: 'urban', keyword: '都市 短剧', labelKey: 'genreUrban' },
-  { id: 'ancient', keyword: '古风 短剧', labelKey: 'genreAncient' },
-  { id: 'ai', keyword: 'AI短剧 合集', labelKey: 'genreAi' },
-  { id: 'comedy', keyword: '搞笑 短剧', labelKey: 'genreComedy' },
-  { id: 'doc', keyword: '纪录片 全集', labelKey: 'genreDoc' },
+  { id: 'all', keyword: '短剧 合集 分集', labelKey: 'genreAll' },
+  { id: 'drama', keyword: '短剧 全集 分集', labelKey: 'genreDrama' },
+  { id: 'urban', keyword: '都市 短剧 合集', labelKey: 'genreUrban' },
+  { id: 'ancient', keyword: '古风 短剧 合集', labelKey: 'genreAncient' },
+  { id: 'ai', keyword: 'AI短剧 合集 分集', labelKey: 'genreAi' },
+  { id: 'comedy', keyword: '搞笑 短剧 合集', labelKey: 'genreComedy' },
+  { id: 'doc', keyword: '纪录片 全集 合集', labelKey: 'genreDoc' },
 ];
 
 interface SearchPanelProps {
@@ -163,7 +163,7 @@ export function SearchPanel({
                     {isLoadingThis ? (
                       <Loader2 size={11} className="spin" />
                     ) : (
-                      item.duration_text || 'MP4'
+                      `${item.episode_count || 1} ${item.episode_count === 1 ? 'ep' : 'eps'}`
                     )}
                   </span>
                 </div>

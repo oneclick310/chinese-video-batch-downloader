@@ -16,8 +16,9 @@ async def search_videos(
     order: str = Query(default="totalrank"),
     duration: int = Query(default=0, ge=0, le=4),
     limit: int = Query(default=16, ge=1, le=20),
+    prefer_series: bool = Query(default=True),
 ) -> SearchResponse:
-    """Search public Bilibili videos with sort/duration filters and return platform shortcuts."""
+    """Search public Bilibili series/videos with real episode counts and platform shortcuts."""
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Please enter a search keyword.")
@@ -26,6 +27,7 @@ async def search_videos(
         order=order,
         duration=duration,
         limit=limit,
+        prefer_series=prefer_series,
     )
 
 

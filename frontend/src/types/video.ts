@@ -63,6 +63,8 @@ export interface SearchResultItem {
   description?: string | null;
   tags: string[];
   play_count?: number | null;
+  episode_count: number;
+  season_count: number;
 }
 
 export interface ExternalSearchShortcut {
