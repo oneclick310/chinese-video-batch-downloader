@@ -400,8 +400,7 @@ async def _search_bilibili_web_api(
         if prefer_series:
             multi_ep = [it for it in enriched if it.episode_count >= 2]
             single_ep = [it for it in enriched if it.episode_count < 2]
-            # Sort multi-episode series cleanly by highest episode count first (for browse)
-            if valid_order == "totalrank":
+            if valid_order in ("totalrank", "pubdate"):
                 multi_ep.sort(key=lambda x: (x.episode_count, x.play_count or 0), reverse=True)
             if len(multi_ep) >= 4:
                 return multi_ep[:limit]

@@ -115,8 +115,8 @@ export function App() {
 
   const orderForNav = (nav: NavSection): SearchOrder => {
     if (nav === 'ranking') return 'click';
-    if (nav === 'new') return 'pubdate';
-    return 'totalrank';
+    if (nav === 'new' || nav === 'browse') return 'pubdate';
+    return 'pubdate';
   };
 
   const fetchCatalog = useCallback(
@@ -150,7 +150,7 @@ export function App() {
     localStorage.setItem('cvbd_lang', lang);
   }, [lang]);
 
-  // Initial health check + auto-load Browse poster grid (photo-1)
+  // Initial health check + auto-load newest public multi-episode Browse grid
   useEffect(() => {
     let mounted = true;
     getHealth()
@@ -166,7 +166,7 @@ export function App() {
 
     if (!didInitialLoad.current) {
       didInitialLoad.current = true;
-      void fetchCatalog(GENRE_FILTERS[0].keyword, 'totalrank', 0);
+      void fetchCatalog(GENRE_FILTERS[0].keyword, 'pubdate', 0);
     }
 
     return () => {
