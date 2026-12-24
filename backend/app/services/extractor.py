@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
 import json
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
+from PIL import Image
 import yt_dlp
 
 from app.config import settings
@@ -705,6 +708,101 @@ def _build_format_selector(format_id: str) -> tuple[str, str]:
     return ("best[ext=mp4]/best", "mp4")
 
 
+@dataclass
+class DownloadResult:
+    file_path: Path
+    download_name: str
+    title: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    thumbnail_path: Optional[Path] = None
+    thumbnail_name: Optional[str] = None
+
+
+async def _save_thumbnail_as_jpg(
+    thumbnail_url: Optional[str],
+    platform: PlatformType,
+    dest_dir: Path,
+    item_id: str,
+    video_download_name: str,
+) -> tuple[Optional[Path], Optional[str]]:
+    """Download a video's cover thumbnail safely and save it as a standard iOS-friendly JPEG."""
+    if not thumbnail_url:
+        return None, None
+
+    is_valid, _ = validate_public_url(thumbnail_url)
+    if not is_valid:
+        return None, None
+
+    headers = dict(DEFAULT_HEADERS)
+    if platform in PLATFORM_REFERERS:
+        headers["Referer"] = PLATFORM_REFERERS[platform]
+    elif "hdslb.com" in thumbnail_url:
+        headers["Referer"] = "https://www.bilibili.com/"
+    elif "xhscdn.com" in thumbnail_url:
+        headers["Referer"] = "https://www.xiaohongshu.com/"
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
+            resp = await client.get(thumbnail_url, headers=headers)
+            if resp.status_code >= 400 or len(resp.content) > 8 * 1024 * 1024:
+                return None, None
+
+            base_stem = Path(video_download_name).stem or item_id
+            safe_thumb_name = sanitize_filename(f"{base_stem}_thumbnail", ext="jpg", fallback=f"{item_id}_thumbnail")
+            thumb_path = dest_dir / f"{item_id}_thumb.jpg"
+
+            def _convert_and_write() -> None:
+                with Image.open(io.BytesIO(resp.content)) as img:
+                    img.convert("RGB").save(thumb_path, format="JPEG", quality=92, optimize=True)
+
+            await asyncio.to_thread(_convert_and_write)
+            if thumb_path.exists():
+                return thumb_path, safe_thumb_name
+    except Exception:
+        return None, None
+
+    return None, None
+
+
+def _embed_thumbnail_in_mp4_sync(mp4_path: Path, thumb_path: Path) -> None:
+    """Attach a JPEG cover thumbnail to an MP4 file using FFmpeg without re-encoding video."""
+    if not settings.ffmpeg_available:
+        return
+    if mp4_path.suffix.lower() not in (".mp4", ".m4v", ".m4a"):
+        return
+    if not mp4_path.exists() or not thumb_path.exists():
+        return
+
+    temp_out = mp4_path.with_name(f"{mp4_path.stem}_cover{mp4_path.suffix}")
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(mp4_path),
+        "-i",
+        str(thumb_path),
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-c",
+        "copy",
+        "-disposition:v:1",
+        "attached_pic",
+        str(temp_out),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=45, check=False)
+        if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 0:
+            temp_out.replace(mp4_path)
+        else:
+            temp_out.unlink(missing_ok=True)
+    except Exception:
+        temp_out.unlink(missing_ok=True)
+
+
 def _ytdlp_download_sync(
     url: str,
     platform: PlatformType,
@@ -714,7 +812,7 @@ def _ytdlp_download_sync(
     title_hint: Optional[str],
     progress_cb: ProgressCallback,
     cancel_check: Callable[[], bool],
-) -> tuple[Path, str]:
+) -> tuple[Path, str, str, Optional[str]]:
     """Download a video via yt-dlp synchronously inside a worker thread."""
     format_selector, target_ext = _build_format_selector(format_id)
 
@@ -726,10 +824,10 @@ def _ytdlp_download_sync(
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             downloaded = data.get("downloaded_bytes") or 0
             if total > 0:
-                pct = min(95.0, (downloaded / total) * 95.0)
+                pct = min(94.0, (downloaded / total) * 94.0)
                 progress_cb(pct, "downloading")
         elif status == "finished":
-            progress_cb(96.0, "processing")
+            progress_cb(95.0, "processing")
 
     outtmpl = str(dest_dir / f"{item_id}.%(ext)s")
     ydl_opts: dict = {
@@ -773,12 +871,15 @@ def _ytdlp_download_sync(
             raise RuntimeError("Output file was not created")
 
         final_ext = downloaded_file.suffix.lstrip(".") or target_ext
-        display_title = title_hint or info.get("title") or item_id
-        safe_name = sanitize_filename(display_title, ext=final_ext, fallback=item_id)
+        real_title = str(info.get("title") or title_hint or item_id).strip()
+        thumb_url = info.get("thumbnail")
+        if isinstance(thumb_url, str) and thumb_url.startswith("http://"):
+            thumb_url = thumb_url.replace("http://", "https://", 1)
+
+        safe_name = sanitize_filename(real_title, ext=final_ext, fallback=item_id)
         final_path = dest_dir / f"{item_id}_{safe_name}"
         downloaded_file.rename(final_path)
-        progress_cb(100.0, "completed")
-        return final_path, safe_name
+        return final_path, safe_name, real_title, thumb_url if isinstance(thumb_url, str) else None
 
 
 async def download_video(
@@ -790,14 +891,19 @@ async def download_video(
     title_hint: Optional[str],
     progress_cb: ProgressCallback,
     cancel_check: Callable[[], bool],
-) -> tuple[Path, str]:
-    """Download a permitted video URL to dest_dir and return (file_path, safe_download_name)."""
+    thumbnail_hint: Optional[str] = None,
+    include_thumbnail: bool = True,
+) -> DownloadResult:
+    """Download a permitted video URL (and optionally its cover thumbnail) to dest_dir."""
     is_valid, err_code = validate_public_url(url)
     if not is_valid:
         raise RuntimeError(err_code or "Invalid URL")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     resolved_url, final_platform = await resolve_and_canonicalize(url, platform)
+
+    resolved_title = title_hint
+    resolved_thumb_url = thumbnail_hint
 
     # Dedicated public Kuaishou handler (since yt-dlp has no built-in Kuaishou extractor)
     if final_platform == PlatformType.KUAISHOU:
@@ -808,34 +914,61 @@ async def download_video(
             if k_err == "not_found":
                 raise RuntimeError("404 not found")
             raise RuntimeError("platform risk control / anti-bot verify")
-        return await _download_direct_video(
+        resolved_title = media.title or title_hint
+        resolved_thumb_url = media.thumbnail or thumbnail_hint
+        file_path, safe_name = await _download_direct_video(
             url=media.video_url,
             dest_dir=dest_dir,
-            title_hint=media.title or title_hint,
+            title_hint=resolved_title,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
             extra_headers={"Referer": PLATFORM_REFERERS[PlatformType.KUAISHOU]},
         )
+    else:
+        parsed_path = urlparse(resolved_url).path.lower()
+        if final_platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
+            file_path, safe_name = await _download_direct_video(
+                url=resolved_url,
+                dest_dir=dest_dir,
+                title_hint=title_hint,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+        else:
+            file_path, safe_name, yt_title, yt_thumb = await asyncio.to_thread(
+                _ytdlp_download_sync,
+                resolved_url,
+                final_platform,
+                dest_dir,
+                item_id,
+                format_id,
+                title_hint,
+                progress_cb,
+                cancel_check,
+            )
+            resolved_title = yt_title or resolved_title
+            resolved_thumb_url = yt_thumb or resolved_thumb_url
 
-    # HLS (.m3u8) needs yt-dlp/ffmpeg; plain direct MP4/MOV/WEBM streams via httpx directly
-    parsed_path = urlparse(resolved_url).path.lower()
-    if final_platform == PlatformType.DIRECT and not parsed_path.endswith(".m3u8"):
-        return await _download_direct_video(
-            url=resolved_url,
+    thumb_path: Optional[Path] = None
+    thumb_name: Optional[str] = None
+    if include_thumbnail and resolved_thumb_url and not cancel_check():
+        progress_cb(97.0, "processing")
+        thumb_path, thumb_name = await _save_thumbnail_as_jpg(
+            thumbnail_url=resolved_thumb_url,
+            platform=final_platform,
             dest_dir=dest_dir,
-            title_hint=title_hint,
-            progress_cb=progress_cb,
-            cancel_check=cancel_check,
+            item_id=item_id,
+            video_download_name=safe_name,
         )
+        if thumb_path is not None:
+            await asyncio.to_thread(_embed_thumbnail_in_mp4_sync, file_path, thumb_path)
 
-    return await asyncio.to_thread(
-        _ytdlp_download_sync,
-        resolved_url,
-        final_platform,
-        dest_dir,
-        item_id,
-        format_id,
-        title_hint,
-        progress_cb,
-        cancel_check,
+    progress_cb(100.0, "completed")
+    return DownloadResult(
+        file_path=file_path,
+        download_name=safe_name,
+        title=resolved_title,
+        thumbnail_url=resolved_thumb_url,
+        thumbnail_path=thumb_path,
+        thumbnail_name=thumb_name,
     )

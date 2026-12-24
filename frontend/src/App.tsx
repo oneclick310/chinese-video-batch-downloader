@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { Link2, Search, ShieldCheck } from 'lucide-react';
 import { BatchQueueList } from './components/BatchQueueList';
 import { Header } from './components/Header';
 import { InstallPwaBanner } from './components/InstallPwaBanner';
+import { SearchPanel } from './components/SearchPanel';
 import { UrlInputBox } from './components/UrlInputBox';
 import { VideoReviewList } from './components/VideoReviewList';
 import { getDictionary } from './i18n';
@@ -13,6 +14,7 @@ import {
   getBatchStatus,
   getHealth,
   retryBatchItem,
+  searchVideos,
 } from './services/api';
 import type {
   AnalyzedVideo,
@@ -20,10 +22,12 @@ import type {
   BatchJobState,
   HealthInfo,
   Language,
+  SearchResponse,
 } from './types/video';
 import { extractLinksPreview } from './utils/urlExtractor';
 
 type AppStep = 'input' | 'review' | 'queue';
+type InputMode = 'paste' | 'search';
 
 function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
@@ -54,9 +58,18 @@ export function App() {
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
 
   const [step, setStep] = useState<AppStep>('input');
+  const [inputMode, setInputMode] = useState<InputMode>('paste');
+
   const [rawText, setRawText] = useState<string>('');
+  const [includeThumbnails, setIncludeThumbnails] = useState<boolean>(true);
   const [authorizedConfirmed, setAuthorizedConfirmed] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searching, setSearching] = useState<boolean>(false);
+  const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
+  const [selectedSearchIds, setSelectedSearchIds] = useState<Record<string, boolean>>({});
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [startingBatch, setStartingBatch] = useState<boolean>(false);
@@ -75,7 +88,6 @@ export function App() {
     [rawText, maxBatchSize],
   );
 
-  // Sync theme and language attributes to document root
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('cvbd_theme', theme);
@@ -86,7 +98,6 @@ export function App() {
     localStorage.setItem('cvbd_lang', lang);
   }, [lang]);
 
-  // Initial backend health check
   useEffect(() => {
     let mounted = true;
     getHealth()
@@ -104,7 +115,6 @@ export function App() {
     };
   }, []);
 
-  // Poll batch progress while any item is still active
   useEffect(() => {
     if (!activeBatch) return;
     const stillActive =
@@ -140,6 +150,72 @@ export function App() {
     if (detectedLinks.length === 0) return;
     setRawText(detectedLinks.map((l) => l.url).join('\n'));
     setErrorMessage(null);
+  };
+
+  const handleRunSearch = async () => {
+    setSearchError(null);
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchError(t.emptySearchError);
+      return;
+    }
+
+    setSearching(true);
+    try {
+      const res = await searchVideos(trimmed, Math.min(8, maxBatchSize));
+      const nextSel: Record<string, boolean> = {};
+      for (const item of res.results) {
+        nextSel[item.id] = true;
+      }
+      setSearchResult(res);
+      setSelectedSearchIds(nextSel);
+      setServerOnline(true);
+    } catch (err) {
+      setSearchError((err as Error).message || t.errors.download_failed);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleToggleSelectAllSearch = () => {
+    if (!searchResult) return;
+    const results = searchResult.results;
+    const allSelected = results.length > 0 && results.every((r) => selectedSearchIds[r.id]);
+    const next: Record<string, boolean> = {};
+    for (const r of results) {
+      next[r.id] = !allSelected;
+    }
+    setSelectedSearchIds(next);
+  };
+
+  const handleDownloadSearchSelected = async () => {
+    if (!searchResult) return;
+    setSearchError(null);
+    if (!authorizedConfirmed) {
+      setSearchError(t.confirmAuthError);
+      return;
+    }
+    const chosen = searchResult.results.filter((r) => selectedSearchIds[r.id]);
+    if (chosen.length === 0) return;
+
+    setStartingBatch(true);
+    try {
+      const payload: BatchItemInput[] = chosen.map((item) => ({
+        url: item.url,
+        platform: item.platform,
+        format_id: 'best',
+        title: item.title,
+        thumbnail: item.thumbnail,
+      }));
+      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
+      setActiveBatch(batch);
+      setStep('queue');
+      setServerOnline(true);
+    } catch (err) {
+      setSearchError((err as Error).message || t.errors.download_failed);
+    } finally {
+      setStartingBatch(false);
+    }
   };
 
   const handleAnalyze = async () => {
@@ -193,7 +269,7 @@ export function App() {
         format_id: 'best',
         title: `${t.platforms[link.platform]} #${idx + 1}`,
       }));
-      const batch = await createBatch(payload, authorizedConfirmed);
+      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
       setActiveBatch(batch);
       setStep('queue');
       setServerOnline(true);
@@ -220,7 +296,7 @@ export function App() {
         title: item.title,
         thumbnail: item.thumbnail,
       }));
-      const batch = await createBatch(payload, authorizedConfirmed);
+      const batch = await createBatch(payload, authorizedConfirmed, includeThumbnails);
       setActiveBatch(batch);
       setStep('queue');
       setServerOnline(true);
@@ -285,30 +361,85 @@ export function App() {
         </section>
 
         {step === 'input' && (
-          <UrlInputBox
-            t={t}
-            rawText={rawText}
-            maxBatchSize={maxBatchSize}
-            detectedLinks={detectedLinks}
-            truncated={truncated}
-            authorizedConfirmed={authorizedConfirmed}
-            analyzing={analyzing}
-            startingQuick={startingBatch}
-            errorMessage={errorMessage}
-            onChangeText={(val) => {
-              setRawText(val);
-              if (errorMessage) setErrorMessage(null);
-            }}
-            onPasteClipboard={handlePasteClipboard}
-            onCleanText={handleCleanText}
-            onClearText={() => {
-              setRawText('');
-              setErrorMessage(null);
-            }}
-            onToggleAuthorized={setAuthorizedConfirmed}
-            onAnalyze={handleAnalyze}
-            onQuickDownload={handleQuickDownload}
-          />
+          <>
+            <div className="mode-tabs" role="tablist" aria-label="Input mode">
+              <button
+                id="tab-mode-paste"
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'paste'}
+                className={`mode-tab-btn ${inputMode === 'paste' ? 'active' : ''}`}
+                onClick={() => setInputMode('paste')}
+              >
+                <Link2 size={16} />
+                <span>{t.tabPaste}</span>
+              </button>
+              <button
+                id="tab-mode-search"
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'search'}
+                className={`mode-tab-btn ${inputMode === 'search' ? 'active' : ''}`}
+                onClick={() => setInputMode('search')}
+              >
+                <Search size={16} />
+                <span>{t.tabSearch}</span>
+              </button>
+            </div>
+
+            {inputMode === 'paste' ? (
+              <UrlInputBox
+                t={t}
+                rawText={rawText}
+                maxBatchSize={maxBatchSize}
+                detectedLinks={detectedLinks}
+                truncated={truncated}
+                includeThumbnails={includeThumbnails}
+                authorizedConfirmed={authorizedConfirmed}
+                analyzing={analyzing}
+                startingQuick={startingBatch}
+                errorMessage={errorMessage}
+                onChangeText={(val) => {
+                  setRawText(val);
+                  if (errorMessage) setErrorMessage(null);
+                }}
+                onPasteClipboard={handlePasteClipboard}
+                onCleanText={handleCleanText}
+                onClearText={() => {
+                  setRawText('');
+                  setErrorMessage(null);
+                }}
+                onToggleIncludeThumbnails={setIncludeThumbnails}
+                onToggleAuthorized={setAuthorizedConfirmed}
+                onAnalyze={handleAnalyze}
+                onQuickDownload={handleQuickDownload}
+              />
+            ) : (
+              <SearchPanel
+                t={t}
+                query={searchQuery}
+                searching={searching}
+                startingBatch={startingBatch}
+                searchResult={searchResult}
+                selectedIds={selectedSearchIds}
+                includeThumbnails={includeThumbnails}
+                authorizedConfirmed={authorizedConfirmed}
+                errorMessage={searchError}
+                onChangeQuery={(val) => {
+                  setSearchQuery(val);
+                  if (searchError) setSearchError(null);
+                }}
+                onSearch={handleRunSearch}
+                onToggleItem={(id, checked) =>
+                  setSelectedSearchIds((prev) => ({ ...prev, [id]: checked }))
+                }
+                onToggleSelectAll={handleToggleSelectAllSearch}
+                onToggleIncludeThumbnails={setIncludeThumbnails}
+                onToggleAuthorized={setAuthorizedConfirmed}
+                onDownloadSelected={handleDownloadSearchSelected}
+              />
+            )}
+          </>
         )}
 
         {step === 'review' && (
@@ -341,6 +472,7 @@ export function App() {
               setAnalyzedItems([]);
               setRawText('');
               setErrorMessage(null);
+              setSearchError(null);
               setStep('input');
             }}
           />

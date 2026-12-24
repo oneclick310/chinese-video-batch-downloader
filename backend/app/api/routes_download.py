@@ -46,6 +46,27 @@ async def download_batch_zip(batch_id: str) -> FileResponse:
     )
 
 
+@router.get("/downloads/{batch_id}/{item_id}/thumbnail")
+async def download_single_thumbnail(batch_id: str, item_id: str) -> FileResponse:
+    """Stream the downloaded JPEG cover thumbnail for a completed video item."""
+    result = batch_manager.get_item_thumbnail(batch_id, item_id)
+    if not result:
+        raise HTTPException(
+            status_code=404,
+            detail="Thumbnail image not found or expired.",
+        )
+
+    thumb_path, download_name = result
+    return FileResponse(
+        path=thumb_path,
+        media_type="image/jpeg",
+        headers={
+            "Content-Disposition": _build_content_disposition(download_name),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/downloads/{batch_id}/{item_id}")
 async def download_single_item(batch_id: str, item_id: str) -> FileResponse:
     """Stream a single downloaded video file with iOS-friendly headers."""

@@ -51,6 +51,29 @@ export interface AnalyzeResponse {
   max_batch_size: number;
 }
 
+export interface SearchResultItem {
+  id: string;
+  url: string;
+  platform: PlatformType;
+  title: string;
+  thumbnail?: string | null;
+  duration?: number | null;
+  uploader?: string | null;
+}
+
+export interface ExternalSearchShortcut {
+  platform: PlatformType;
+  label: string;
+  search_url: string;
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchResultItem[];
+  shortcuts: ExternalSearchShortcut[];
+  note?: string | null;
+}
+
 export interface BatchItemInput {
   url: string;
   format_id: string;
@@ -73,6 +96,8 @@ export interface BatchItemState {
   error?: string | null;
   error_code?: string | null;
   download_url?: string | null;
+  thumbnail_filename?: string | null;
+  thumbnail_download_url?: string | null;
 }
 
 export interface BatchJobState {
@@ -84,6 +109,7 @@ export interface BatchJobState {
   completed_items: number;
   failed_items: number;
   overall_progress: number;
+  include_thumbnails: boolean;
   zip_ready: boolean;
   zip_url?: string | null;
   items: BatchItemState[];

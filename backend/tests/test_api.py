@@ -123,14 +123,38 @@ def test_health_and_validation_endpoints():
 
 
 def test_batch_download_and_zip_flow(monkeypatch, tmp_path: Path):
+    from app.services.extractor import DownloadResult
+
     async def fake_download_video(
-        url, platform, dest_dir, item_id, format_id, title_hint, progress_cb, cancel_check
+        url,
+        platform,
+        dest_dir,
+        item_id,
+        format_id,
+        title_hint,
+        progress_cb,
+        cancel_check,
+        thumbnail_hint=None,
+        include_thumbnail=True,
     ):
         progress_cb(50.0, "downloading")
         out = dest_dir / f"{item_id}_demo.mp4"
         out.write_bytes(b"FAKE_MP4_STREAM_" + item_id.encode())
+        thumb_path = None
+        thumb_name = None
+        if include_thumbnail:
+            thumb_path = dest_dir / f"{item_id}_thumb.jpg"
+            thumb_path.write_bytes(b"\xff\xd8\xff\xe0FAKE_JPEG")
+            thumb_name = f"{title_hint or item_id}_thumbnail.jpg"
         progress_cb(100.0, "completed")
-        return out, f"{title_hint or item_id}.mp4"
+        return DownloadResult(
+            file_path=out,
+            download_name=f"{title_hint or item_id}.mp4",
+            title=title_hint or item_id,
+            thumbnail_url="https://i0.hdslb.com/sample.jpg",
+            thumbnail_path=thumb_path,
+            thumbnail_name=thumb_name,
+        )
 
     monkeypatch.setattr(bm_module, "download_video", fake_download_video)
     monkeypatch.setattr("app.api.routes_batch.validate_public_url", lambda u: (True, None))
@@ -152,6 +176,7 @@ def test_batch_download_and_zip_flow(monkeypatch, tmp_path: Path):
                     },
                 ],
                 "authorized_confirmed": True,
+                "include_thumbnails": True,
             },
         )
         assert create_res.status_code == 200
@@ -170,19 +195,65 @@ def test_batch_download_and_zip_flow(monkeypatch, tmp_path: Path):
         assert state is not None
         assert state["status"] == "completed"
         assert state["completed_items"] == 2
+        assert state["include_thumbnails"] is True
         assert state["zip_ready"] is True
 
-        # Download single file
+        # Download single video and its cover thumbnail
         item_url = state["items"][0]["download_url"]
+        thumb_url = state["items"][0]["thumbnail_download_url"]
         dl_res = client.get(item_url)
         assert dl_res.status_code == 200
         assert dl_res.content.startswith(b"FAKE_MP4_STREAM_")
 
-        # Download batch ZIP
+        th_res = client.get(thumb_url)
+        assert th_res.status_code == 200
+        assert th_res.headers["content-type"] == "image/jpeg"
+        assert th_res.content.startswith(b"\xff\xd8\xff")
+
+        # Download batch ZIP and verify BOTH videos and thumbnails are bundled inside
         zip_res = client.get(state["zip_url"])
         assert zip_res.status_code == 200
         assert zip_res.headers["content-type"] == "application/zip"
-        assert len(zip_res.content) > 40
+        zip_file = tmp_path / "downloaded_batch.zip"
+        zip_file.write_bytes(zip_res.content)
+        with zipfile.ZipFile(zip_file, "r") as zf:
+            names = sorted(zf.namelist())
+            assert names == [
+                "វីដេអូទី១.mp4",
+                "វីដេអូទី១_thumbnail.jpg",
+                "វីដេអូទី២.mp4",
+                "វីដេអូទី២_thumbnail.jpg",
+            ]
+
+
+def test_search_endpoint(monkeypatch):
+    from app.models.schemas import SearchResultItem
+    from app.services import search as search_module
+
+    def fake_search_bilibili(query: str, limit: int):
+        return [
+            SearchResultItem(
+                id="BV1test123456",
+                url="https://www.bilibili.com/video/BV1test123456",
+                platform=PlatformType.BILIBILI,
+                title=f"{query} 完整体验",
+                thumbnail="https://i0.hdslb.com/cover.jpg",
+                duration=125.0,
+                uploader="Traveler",
+            )
+        ]
+
+    monkeypatch.setattr(search_module, "_search_bilibili_sync", fake_search_bilibili)
+
+    with TestClient(app) as client:
+        res = client.get("/api/search", params={"q": "旅行vlog", "limit": 5})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["query"] == "旅行vlog"
+        assert len(body["results"]) == 1
+        assert body["results"][0]["url"] == "https://www.bilibili.com/video/BV1test123456"
+        shortcut_platforms = {sc["platform"] for sc in body["shortcuts"]}
+        assert {"douyin", "kuaishou", "xiaohongshu", "bilibili"}.issubset(shortcut_platforms)
 
 
 def test_canonicalize_platform_urls():

@@ -1,4 +1,4 @@
-"""Pydantic schemas for URL analysis, batch jobs, and download responses."""
+"""Pydantic schemas for URL analysis, public search, batch jobs, and download responses."""
 
 from __future__ import annotations
 
@@ -69,6 +69,29 @@ class AnalyzeResponse(BaseModel):
     max_batch_size: int
 
 
+class SearchResultItem(BaseModel):
+    id: str
+    url: str
+    platform: PlatformType
+    title: str
+    thumbnail: Optional[str] = None
+    duration: Optional[float] = None
+    uploader: Optional[str] = None
+
+
+class ExternalSearchShortcut(BaseModel):
+    platform: PlatformType
+    label: str
+    search_url: str
+
+
+class SearchResponse(BaseModel):
+    query: str
+    results: list[SearchResultItem]
+    shortcuts: list[ExternalSearchShortcut]
+    note: Optional[str] = None
+
+
 class BatchItemInput(BaseModel):
     url: str = Field(..., min_length=5, max_length=2048)
     format_id: str = Field(default="best", max_length=128)
@@ -80,6 +103,7 @@ class BatchItemInput(BaseModel):
 class CreateBatchRequest(BaseModel):
     items: list[BatchItemInput] = Field(..., min_length=1)
     authorized_confirmed: bool = True
+    include_thumbnails: bool = True
 
 
 class BatchItemState(BaseModel):
@@ -96,6 +120,8 @@ class BatchItemState(BaseModel):
     error: Optional[str] = None
     error_code: Optional[str] = None
     download_url: Optional[str] = None
+    thumbnail_filename: Optional[str] = None
+    thumbnail_download_url: Optional[str] = None
 
 
 class BatchJobState(BaseModel):
@@ -107,6 +133,7 @@ class BatchJobState(BaseModel):
     completed_items: int
     failed_items: int
     overall_progress: float
+    include_thumbnails: bool = True
     zip_ready: bool = False
     zip_url: Optional[str] = None
     items: list[BatchItemState]

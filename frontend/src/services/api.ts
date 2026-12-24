@@ -3,6 +3,7 @@ import type {
   BatchItemInput,
   BatchJobState,
   HealthInfo,
+  SearchResponse,
 } from '../types/video';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -40,15 +41,23 @@ export function analyzeLinks(rawText: string): Promise<AnalyzeResponse> {
   });
 }
 
+export function searchVideos(query: string, limit = 8): Promise<SearchResponse> {
+  return requestJson<SearchResponse>(
+    `/api/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
 export function createBatch(
   items: BatchItemInput[],
   authorizedConfirmed: boolean,
+  includeThumbnails = true,
 ): Promise<BatchJobState> {
   return requestJson<BatchJobState>('/api/batches', {
     method: 'POST',
     body: JSON.stringify({
       items,
       authorized_confirmed: authorizedConfirmed,
+      include_thumbnails: includeThumbnails,
     }),
   });
 }

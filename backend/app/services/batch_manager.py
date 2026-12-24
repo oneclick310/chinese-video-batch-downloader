@@ -18,7 +18,7 @@ from app.models.schemas import (
     CreateBatchRequest,
     ItemStatus,
 )
-from app.services.extractor import classify_error, download_video
+from app.services.extractor import DownloadResult, classify_error, download_video
 from app.services.url_parser import detect_platform
 from app.services.zip_packager import create_batch_zip
 
@@ -27,6 +27,8 @@ from app.services.zip_packager import create_batch_zip
 class _ManagedItem:
     state: BatchItemState
     file_path: Optional[Path] = None
+    thumbnail_path: Optional[Path] = None
+    thumbnail_name: Optional[str] = None
     cancelled: bool = False
     task: Optional[asyncio.Task] = None
 
@@ -37,6 +39,7 @@ class _ManagedBatch:
     created_at: datetime
     expires_at: datetime
     work_dir: Path
+    include_thumbnails: bool = True
     items: list[_ManagedItem] = field(default_factory=list)
     zip_path: Optional[Path] = None
     zip_dirty: bool = True
@@ -49,7 +52,7 @@ class _ManagedBatch:
 
 
 class BatchManager:
-    """Coordinates concurrent video downloads, progress reporting, retries, and ZIP packaging."""
+    """Coordinates concurrent video downloads, progress reporting, retries, thumbnails, and ZIP packaging."""
 
     def __init__(self) -> None:
         self._batches: dict[str, _ManagedBatch] = {}
@@ -83,11 +86,11 @@ class BatchManager:
             created_at=now,
             expires_at=now + timedelta(seconds=settings.file_ttl_seconds),
             work_dir=work_dir,
+            include_thumbnails=request.include_thumbnails,
             items=managed_items,
         )
         self._batches[batch_id] = batch
 
-        # Schedule each item in the background using the running event loop
         for managed_item in batch.items:
             managed_item.task = asyncio.create_task(self._process_item(batch, managed_item))
 
@@ -118,7 +121,7 @@ class BatchManager:
                     managed.state.status = ItemStatus.DOWNLOADING
 
             try:
-                file_path, safe_name = await download_video(
+                result = await download_video(
                     url=managed.state.url,
                     platform=managed.state.platform,
                     dest_dir=batch.work_dir,
@@ -127,10 +130,27 @@ class BatchManager:
                     title_hint=managed.state.title,
                     progress_cb=on_progress,
                     cancel_check=lambda: managed.cancelled,
+                    thumbnail_hint=managed.state.thumbnail,
+                    include_thumbnail=batch.include_thumbnails,
                 )
+
+                # Support legacy tuple return values in tests as well as DownloadResult
+                if isinstance(result, DownloadResult):
+                    file_path = result.file_path
+                    safe_name = result.download_name
+                    if result.title:
+                        managed.state.title = result.title
+                    if result.thumbnail_url:
+                        managed.state.thumbnail = result.thumbnail_url
+                    managed.thumbnail_path = result.thumbnail_path
+                    managed.thumbnail_name = result.thumbnail_name
+                else:
+                    file_path, safe_name = result
 
                 if managed.cancelled:
                     file_path.unlink(missing_ok=True)
+                    if managed.thumbnail_path:
+                        managed.thumbnail_path.unlink(missing_ok=True)
                     managed.state.status = ItemStatus.CANCELLED
                     return
 
@@ -140,6 +160,13 @@ class BatchManager:
                 managed.state.progress = 100.0
                 managed.state.status = ItemStatus.COMPLETED
                 managed.state.download_url = f"/api/downloads/{batch.batch_id}/{managed.state.id}"
+                if managed.thumbnail_path and managed.thumbnail_path.exists():
+                    managed.state.thumbnail_filename = (
+                        managed.thumbnail_name or managed.thumbnail_path.name
+                    )
+                    managed.state.thumbnail_download_url = (
+                        f"/api/downloads/{batch.batch_id}/{managed.state.id}/thumbnail"
+                    )
                 batch.zip_dirty = True
 
             except asyncio.CancelledError:
@@ -179,6 +206,7 @@ class BatchManager:
         managed.state.error = None
         managed.state.error_code = None
         managed.state.download_url = None
+        managed.state.thumbnail_download_url = None
         managed.task = asyncio.create_task(self._process_item(batch, managed))
         return self._build_state(batch)
 
@@ -206,24 +234,48 @@ class BatchManager:
             return None
         return managed.file_path, managed.state.filename or managed.file_path.name
 
+    def get_item_thumbnail(self, batch_id: str, item_id: str) -> Optional[tuple[Path, str]]:
+        batch = self._batches.get(batch_id)
+        if not batch:
+            return None
+        managed = batch.item_by_id(item_id)
+        if not managed or not managed.thumbnail_path or not managed.thumbnail_path.exists():
+            return None
+        return managed.thumbnail_path, managed.thumbnail_name or managed.thumbnail_path.name
+
     async def get_or_build_zip(self, batch_id: str) -> Optional[tuple[Path, str]]:
         batch = self._batches.get(batch_id)
         if not batch:
             return None
 
-        completed_files: list[tuple[Path, str]] = [
-            (item.file_path, item.state.filename or item.file_path.name)
-            for item in batch.items
-            if item.state.status == ItemStatus.COMPLETED
-            and item.file_path is not None
-            and item.file_path.exists()
-        ]
-        if not completed_files:
+        files_to_bundle: list[tuple[Path, str]] = []
+        for item in batch.items:
+            if (
+                item.state.status == ItemStatus.COMPLETED
+                and item.file_path is not None
+                and item.file_path.exists()
+            ):
+                files_to_bundle.append(
+                    (item.file_path, item.state.filename or item.file_path.name)
+                )
+                if (
+                    batch.include_thumbnails
+                    and item.thumbnail_path is not None
+                    and item.thumbnail_path.exists()
+                ):
+                    files_to_bundle.append(
+                        (
+                            item.thumbnail_path,
+                            item.thumbnail_name or item.thumbnail_path.name,
+                        )
+                    )
+
+        if not files_to_bundle:
             return None
 
         zip_path = batch.work_dir / f"batch_{batch.batch_id}.zip"
         if batch.zip_dirty or not zip_path.exists():
-            await asyncio.to_thread(create_batch_zip, completed_files, zip_path)
+            await asyncio.to_thread(create_batch_zip, files_to_bundle, zip_path)
             batch.zip_path = zip_path
             batch.zip_dirty = False
 
@@ -257,9 +309,7 @@ class BatchManager:
         )
 
         if active > 0:
-            any_started = any(
-                i.state.status != ItemStatus.QUEUED for i in batch.items
-            )
+            any_started = any(i.state.status != ItemStatus.QUEUED for i in batch.items)
             batch_status = BatchStatus.RUNNING if any_started else BatchStatus.QUEUED
         elif completed == total and total > 0:
             batch_status = BatchStatus.COMPLETED
@@ -284,6 +334,7 @@ class BatchManager:
             completed_items=completed,
             failed_items=failed,
             overall_progress=overall_progress,
+            include_thumbnails=batch.include_thumbnails,
             zip_ready=zip_ready,
             zip_url=f"/api/downloads/{batch.batch_id}/zip" if zip_ready else None,
             items=[i.state for i in batch.items],

@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ClipboardPaste,
   Download,
+  Image as ImageIcon,
   Loader2,
   Search,
   Sparkles,
@@ -16,6 +17,7 @@ interface UrlInputBoxProps {
   maxBatchSize: number;
   detectedLinks: ExtractedLinkPreview[];
   truncated: boolean;
+  includeThumbnails: boolean;
   authorizedConfirmed: boolean;
   analyzing: boolean;
   startingQuick: boolean;
@@ -24,6 +26,7 @@ interface UrlInputBoxProps {
   onPasteClipboard: () => void;
   onCleanText: () => void;
   onClearText: () => void;
+  onToggleIncludeThumbnails: (checked: boolean) => void;
   onToggleAuthorized: (checked: boolean) => void;
   onAnalyze: () => void;
   onQuickDownload: () => void;
@@ -35,6 +38,7 @@ export function UrlInputBox({
   maxBatchSize,
   detectedLinks,
   truncated,
+  includeThumbnails,
   authorizedConfirmed,
   analyzing,
   startingQuick,
@@ -43,6 +47,7 @@ export function UrlInputBox({
   onPasteClipboard,
   onCleanText,
   onClearText,
+  onToggleIncludeThumbnails,
   onToggleAuthorized,
   onAnalyze,
   onQuickDownload,
@@ -132,7 +137,21 @@ export function UrlInputBox({
         </div>
       )}
 
-      <label className="auth-check-row" htmlFor="chk-authorized">
+      <label className="auth-check-row" htmlFor="chk-include-thumbnails">
+        <input
+          id="chk-include-thumbnails"
+          type="checkbox"
+          checked={includeThumbnails}
+          onChange={(e) => onToggleIncludeThumbnails(e.target.checked)}
+          disabled={busy}
+        />
+        <span className="auth-check-text" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <ImageIcon size={15} style={{ flexShrink: 0 }} />
+          <span>{t.includeThumbnailsLabel}</span>
+        </span>
+      </label>
+
+      <label className="auth-check-row" htmlFor="chk-authorized" style={{ marginTop: 8 }}>
         <input
           id="chk-authorized"
           type="checkbox"

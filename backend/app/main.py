@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes_analyze import router as analyze_router
 from app.api.routes_batch import router as batch_router
 from app.api.routes_download import router as download_router
+from app.api.routes_search import router as search_router
 from app.config import settings
 from app.models.schemas import HealthResponse
 from app.services.cleanup import run_cleanup_loop
@@ -63,6 +64,7 @@ async def health_check() -> HealthResponse:
 
 
 app.include_router(analyze_router)
+app.include_router(search_router)
 app.include_router(batch_router)
 app.include_router(download_router)
 

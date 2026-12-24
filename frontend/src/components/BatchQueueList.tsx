@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   Film,
+  Image as ImageIcon,
   Info,
   Loader2,
   Plus,
@@ -61,7 +62,6 @@ export function BatchQueueList({
           title: item.title,
         });
       } else {
-        // Fallback to direct Safari download if iOS blocks file share for large clips
         window.location.href = mediaUrl;
       }
     } catch (err) {
@@ -129,7 +129,9 @@ export function BatchQueueList({
             download
           >
             <Archive size={18} />
-            <span>{t.downloadAllZip}</span>
+            <span>
+              {batch.include_thumbnails ? t.downloadAllZipWithThumb : t.downloadAllZip}
+            </span>
           </a>
         )}
       </div>
@@ -219,6 +221,17 @@ export function BatchQueueList({
                       <Download size={15} />
                       <span>{t.saveVideoBtn}</span>
                     </a>
+
+                    {item.thumbnail_download_url && (
+                      <a
+                        href={buildMediaUrl(item.thumbnail_download_url)}
+                        className="action-link-btn"
+                        download={item.thumbnail_filename || undefined}
+                      >
+                        <ImageIcon size={15} />
+                        <span>{t.saveThumbnailBtn}</span>
+                      </a>
+                    )}
 
                     {canUseFileShare && (
                       <button
